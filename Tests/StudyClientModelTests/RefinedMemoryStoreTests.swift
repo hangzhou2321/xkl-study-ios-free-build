@@ -122,6 +122,32 @@ final class RefinedMemoryStoreTests: XCTestCase {
         XCTAssertEqual(reopened.sprint?.attempts.count,0)
         XCTAssertEqual(reopened.engine?.record,initial.engine?.record)
     }
+
+    @MainActor func testSprintCapsARoundAt25DistinctQuestions() throws {
+        let root=try workspace()
+        var raw=try XCTUnwrap(JSONSerialization.jsonObject(with:data("计算机")) as? [String:Any])
+        var groups=try XCTUnwrap(raw["cards"] as? [[String:Any]])
+        let rows=try XCTUnwrap(groups[0]["rows"] as? [[String:Any]])
+        groups[0]["rows"]=(1...26).map { number in
+            rows[1].merging(["ref":"unit#\(number)"]) { _, ref in ref }
+        }
+        raw["cards"]=groups
+        let course=try JSONSerialization.data(withJSONObject:raw,options:.sortedKeys)
+        let store=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:course,now:now)
+        ready(store)
+        store.start(now:now)
+        XCTAssertEqual(store.sprint?.queue.count,25)
+        for _ in 0..<25 {
+            let token=try XCTUnwrap(store.presentation?.id)
+            store.reveal(token:token,now:now)
+            store.grade(remembered:false,token:token,now:now)
+        }
+        XCTAssertNil(store.presentation)
+        XCTAssertEqual(Set(store.sprint?.attempts.map(\.cardID) ?? []).count,25)
+        XCTAssertEqual(store.firstPassRemaining,1)
+        store.start(now:now)
+        XCTAssertEqual(store.current?.id,"unit#26")
+    }
     private func data(_ name:String, variant:String="") throws -> Data {
         let rows:[[String:Any]]=[
             ["ref":"unit#1","q":"先看哪个条件"+variant,"a":"先看边界","how":"A","kind":"直接认","note":"","colors":[["field":"a","color":"red","text":"边界","location":2]]],

@@ -458,14 +458,17 @@ final class RefinedMemoryStore: ObservableObject {
         guard let day = try? UInt32(ConceptCalendar.studyDay(date)), let engine else { return nil }
         guard let sprint else { return try? engine.stats(on:day) }
         let active = orderedIDs.compactMap { sprint.cards[$0] }
-        let scheduled = active.compactMap { $0.familiar ? nil : $0.due }
-        let grades = sprint.attempts
-        return .init(total:entries.count,introduced:active.count,unintroduced:entries.count-active.count,
-            due:scheduled.filter { $0 <= day }.count,firstKnown:active.filter { !$0.familiar && $0.due == nil }.count,
-            scheduled:scheduled.count,recalled:engine.record.attempts.filter(\.remembered).count+grades.filter(\.remembered).count,
-            forgotten:engine.record.attempts.filter { !$0.remembered }.count+grades.filter { !$0.remembered }.count,
-            legacyRemembered:engine.record.migration.cards.reduce(0) { $0+$1.prior.remembered },
-            legacyForgotten:engine.record.migration.cards.reduce(0) { $0+$1.prior.forgotten })
+        let scheduled: [UInt32] = active.compactMap { $0.familiar ? nil : $0.due }
+        let due = scheduled.filter { $0 <= day }.count
+        let firstKnown = active.filter { !$0.familiar && $0.due == nil }.count
+        let recalled = engine.record.attempts.filter(\.remembered).count + sprint.attempts.filter(\.remembered).count
+        let attempts = engine.record.attempts.count + sprint.attempts.count
+        let history = engine.record.migration.cards
+        let legacyRemembered = history.reduce(0) { $0 + $1.prior.remembered }
+        let legacyForgotten = history.reduce(0) { $0 + $1.prior.forgotten }
+        return ProfessionalRecallStats(total:entries.count,introduced:active.count,unintroduced:entries.count-active.count,
+            due:due,firstKnown:firstKnown,scheduled:scheduled.count,recalled:recalled,forgotten:attempts-recalled,
+            legacyRemembered:legacyRemembered,legacyForgotten:legacyForgotten)
     }
 
     private static func inSavedOrder(_ catalogue:RecallDeck, record:ProfessionalRecallRecord) throws -> RecallDeck {
