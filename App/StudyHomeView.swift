@@ -159,7 +159,7 @@ struct StudyHomeView: View {
             let calendar = Calendar.current
             let now = context.date
             let firstPass = refined.firstPassRemaining
-            let completed = firstGradedToday(refined, date: now, calendar: calendar)
+            let completed = refined.firstGradedCount(on: now, calendar: calendar)
             let target = min(100, max(1, dailyNewTarget))
             let newLeft = min(max(0, target - completed), firstPass)
             let due = refined.stats(on: now)?.due ?? action.due
@@ -207,17 +207,6 @@ struct StudyHomeView: View {
             }.padding(20)
                 .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
         }
-    }
-
-    private func firstGradedToday(_ refined: RefinedMemoryStore, date: Date, calendar: Calendar) -> Int {
-        guard let engine = refined.engine else { return 0 }
-        let prefix = "refined-" + refined.subject.rawValue + ":"
-        let eligible = Set(refined.entries.map { prefix + $0.id })
-        var first: [String: Date] = [:]
-        for attempt in engine.record.attempts where eligible.contains(attempt.cardID) {
-            first[attempt.cardID] = min(first[attempt.cardID] ?? attempt.at, attempt.at)
-        }
-        return first.values.reduce(0) { $0 + (calendar.isDate($1, inSameDayAs: date) ? 1 : 0) }
     }
 
     private func nextCard(_ action: StudyHomeAction) -> some View {

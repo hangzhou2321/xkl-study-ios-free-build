@@ -6,6 +6,122 @@ import StudyCore
 
 final class RefinedMemoryStoreTests: XCTestCase {
     private let now=Date(timeIntervalSince1970:1_799_500_000)
+    // Existing migration fixtures intentionally write the previous release's format.
+    @MainActor private func legacyStore(subject: ConceptSubject, baseDirectory: URL, courseData: Data,
+        supplementData: Data? = nil, previousSupplementData: Data? = nil, earlierSupplementData: Data? = nil,
+        wordingData: Data? = nil, referenceScopeData: Data? = nil, teachingLayoutData: Data? = nil, now: Date,
+        writer: @escaping (Data,URL) throws -> Void = DurableFile.write) -> RefinedMemoryStore {
+        RefinedMemoryStore(subject:subject,baseDirectory:baseDirectory,courseData:courseData,
+            supplementData:supplementData,previousSupplementData:previousSupplementData,
+            earlierSupplementData:earlierSupplementData,wordingData:wordingData,referenceScopeData:referenceScopeData,
+            teachingLayoutData:teachingLayoutData,now:now,useSprint:false,writer:writer)
+    }
+
+    @MainActor func testBothCoursesGraduateFirstCorrectAndKeepOptionalPracticeOutOfDailySchedule() throws {
+        for (subject,name) in [(ConceptSubject.power,"电力系统"),(.computer,"计算机")] {
+            let root=try workspace(), raw=try data(name)
+            func open() -> RefinedMemoryStore {
+                RefinedMemoryStore(subject:subject,baseDirectory:root,courseData:raw,now:now)
+            }
+            var store=open(); ready(store)
+            let later=now.addingTimeInterval(600), tomorrow=now.addingTimeInterval(86_400)
+            func rate(_ remembered: Bool, at date: Date) throws -> String {
+                let shown=try XCTUnwrap(store.presentation)
+                store.reveal(token:shown.id,now:date)
+                store.grade(remembered:remembered,token:shown.id,now:date)
+                ready(store)
+                return shown.cardID
+            }
+            store.start(now:now)
+            let miss=try rate(false,at:now)
+            let pass=try rate(true,at:now)
+            XCTAssertNotEqual(miss,pass)
+            let familiar=try XCTUnwrap(store.current?.id)
+            store.markFamiliar(token:try XCTUnwrap(store.presentation?.id),now:now)
+            XCTAssertNil(store.presentation)
+            XCTAssertEqual(store.stats(on:now)?.due,0)
+            XCTAssertEqual(store.firstPassRemaining,0)
+            XCTAssertEqual(store.firstGradedCount(on:now,calendar:.current),2)
+            XCTAssertEqual(store.familiarRefs,[familiar])
+            store.start(now:now)
+            XCTAssertNil(store.presentation)
+            XCTAssertEqual(store.supplementCount(on:later.addingTimeInterval(-1)),0)
+            XCTAssertEqual(store.supplementCount(on:later),1)
+            store.startSupplement(now:later)
+            let cutoff=try XCTUnwrap(store.sprint?.cards[miss]?.daily)
+            XCTAssertTrue(store.isSupplementalRound)
+            let frozen=store.presentation
+            store=open(); ready(store)
+            XCTAssertEqual(store.presentation,frozen)
+            XCTAssertTrue(store.isSupplementalRound)
+            XCTAssertEqual(try rate(false,at:later),miss)
+            XCTAssertEqual(store.sprint?.cards[miss]?.daily,cutoff)
+            XCTAssertNotEqual(store.sprint?.cards[miss]?.all,cutoff)
+            XCTAssertEqual(store.supplementCount(on:later.addingTimeInterval(600)),0)
+            XCTAssertEqual(store.firstGradedCount(on:now,calendar:.current),2)
+            XCTAssertEqual(store.stats(on:tomorrow)?.due,1)
+            store.start(now:tomorrow)
+            XCTAssertEqual(try rate(true,at:tomorrow),miss)
+            XCTAssertNil(store.presentation)
+            XCTAssertNil(store.sprint?.cards[pass]?.due)
+            XCTAssertGreaterThan(try XCTUnwrap(store.sprint?.cards[miss]?.due),cutoff.lastDay+1)
+        }
+    }
+
+    @MainActor func testUpgradeKeepsOriginalHistoryAndRealHeadAndRemovesPocketRepetitions() throws {
+        let root=try workspace(), raw=try data("电力系统")
+        let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        old.start(now:now)
+        let known=try XCTUnwrap(old.presentation)
+        old.reveal(token:known.id,now:now)
+        old.grade(remembered:true,token:known.id,now:now)
+        let miss=try XCTUnwrap(old.presentation)
+        old.reveal(token:miss.id,now:now)
+        old.grade(remembered:false,token:miss.id,now:now)
+        let pending=try XCTUnwrap(old.presentation)
+        XCTAssertNotEqual(pending.cardID,miss.cardID)
+        old.reveal(token:pending.id,now:now)
+        let archived=try XCTUnwrap(old.engine?.record), saved=try Data(contentsOf:pointer(root,"power"))
+        let store=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        ready(store)
+        XCTAssertEqual(store.presentation,old.presentation)
+        XCTAssertTrue(store.presentation?.revealed == true)
+        XCTAssertEqual(store.engine?.record,archived)
+        XCTAssertEqual(try Data(contentsOf:pointer(root,"power")),saved)
+        store.grade(remembered:true,token:pending.id,now:now)
+        XCTAssertNil(store.presentation)
+        XCTAssertEqual(store.engine?.record,archived)
+        XCTAssertEqual(store.sprint?.attempts.count,1)
+        XCTAssertEqual(store.sprint?.cards[miss.cardID]?.due,UInt32(try ConceptCalendar.studyDay(now))+1)
+        XCTAssertEqual(store.firstPassRemaining,0)
+        let reopened=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        ready(reopened)
+        XCTAssertEqual(reopened.engine?.record,archived)
+        XCTAssertEqual(reopened.sprint,store.sprint)
+        reopened.start(now:now)
+        XCTAssertNil(reopened.presentation)
+    }
+
+    @MainActor func testSprintWriteFailureDoesNotCountAGradeOrEraseTheLegacyRecord() throws {
+        let root=try workspace(),raw=try data("计算机")
+        let initial=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
+        initial.start(now:now)
+        let token=try XCTUnwrap(initial.presentation?.id)
+        initial.reveal(token:token,now:now)
+        let url=pointer(root,"computer"),before=try Data(contentsOf:url)
+        let failing=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now) { data,url in
+            try DurableFile.write(data,to:url)
+            throw NSError(domain:"SprintAfterRename",code:1)
+        }
+        failing.grade(remembered:false,token:token,now:now)
+        XCTAssertTrue(failing.blocked)
+        XCTAssertEqual(try Data(contentsOf:url),before)
+        let reopened=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
+        ready(reopened)
+        XCTAssertEqual(reopened.presentation,initial.presentation)
+        XCTAssertEqual(reopened.sprint?.attempts.count,0)
+        XCTAssertEqual(reopened.engine?.record,initial.engine?.record)
+    }
     private func data(_ name:String, variant:String="") throws -> Data {
         let rows:[[String:Any]]=[
             ["ref":"unit#1","q":"先看哪个条件"+variant,"a":"先看边界","how":"A","kind":"直接认","note":"","colors":[["field":"a","color":"red","text":"边界","location":2]]],
@@ -43,9 +159,9 @@ final class RefinedMemoryStoreTests: XCTestCase {
         for hasPreviousCourse in [false,true] {
             let root=try workspace()
             if hasPreviousCourse {
-                let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(old)
+                let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(old)
             }
-            var current=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
+            var current=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
             ready(current);XCTAssertEqual(current.entries.map(\.id),expected)
             let slots=hasPreviousCourse ? ["unit#1","unit#3","unit#extra-a","other#1","unit#brief"] : expected
             XCTAssertEqual(current.engine?.record.cardIDs,slots.map { "refined-power:"+$0 })
@@ -55,7 +171,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
                 let token=try XCTUnwrap(current.presentation).id
                 if index==3 {
                     current.reveal(token:token,now:now)
-                    current=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
+                    current=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
                     ready(current);XCTAssertEqual(current.presentation?.id,token);XCTAssertTrue(current.presentation?.revealed == true)
                 }
                 current.markFamiliar(token:token,now:now);ready(current)
@@ -71,10 +187,10 @@ final class RefinedMemoryStoreTests: XCTestCase {
             "groups":["other","unit"],"chapterTitles":["other":"练习章"]
         ])
         let root=try workspace()
-        let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
         ready(old)
         let oldRecord=try XCTUnwrap(old.engine?.record)
-        let current=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,
+        let current=legacyStore(subject:.power,baseDirectory:root,courseData:raw,
                                        teachingLayoutData:layout,now:now)
         ready(current)
         XCTAssertEqual(current.entries.map(\.id),["other#1","unit#1","unit#3","unit#extra-a"])
@@ -88,7 +204,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
     @MainActor func testReferenceScopeParksAnActiveAndAnAlreadyScoredQuestion() async throws {
         let raw=try twoGroups(), extra=try supplement(for:raw)
         let root=try workspace()
-        let legacy=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        let legacy=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
         legacy.start(now:now); ready(legacy)
         let scored=try XCTUnwrap(legacy.presentation)
         legacy.reveal(token:scored.id,now:now)
@@ -100,7 +216,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
             "subject":"power","courseSHA256":StudySHA256.hex(extra),"refs":["unit#1","unit#3"]
         ],options:.sortedKeys)
         func updated() -> RefinedMemoryStore {
-            RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,
+            legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,
                                referenceScopeData:scope,now:now)
         }
         let model=updated(); ready(model)
@@ -121,7 +237,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
 
     @MainActor func testMatchedRevisionKeepsTheOriginalIdentityAndRelocatesOriginalBookMark() async throws {
         let raw=try data("电力系统"), root=try workspace()
-        let original=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(original)
+        let original=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(original)
         original.start(now:now);let shown=try XCTUnwrap(original.presentation)
         original.reveal(token:shown.id,now:now)
         let row=try XCTUnwrap(original.current).row
@@ -133,11 +249,11 @@ final class RefinedMemoryStoreTests: XCTestCase {
         }
         for bad in [try overlay(old:"错版",answer:"先检查边界"),try overlay(old:row.a,answer:"改看其他"),
                     try overlay(old:row.a,answer:"原边界和新边界")] {
-            let skipped=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:bad,now:now)
+            let skipped=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:bad,now:now)
             XCTAssertTrue(skipped.blocked);XCTAssertEqual(try Data(contentsOf:currentURL),before)
         }
         let valid=try overlay(old:row.a,answer:"先检查边界")
-        let revised=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:valid,now:now)
+        let revised=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:valid,now:now)
         ready(revised);XCTAssertEqual(revised.presentation,original.presentation)
         XCTAssertEqual(revised.current?.row.a,"先检查边界");XCTAssertEqual(revised.current?.row.colors.first?.location,3)
         XCTAssertEqual(revised.current?.group.evidence.detail,"合成课本第2页")
@@ -155,11 +271,11 @@ final class RefinedMemoryStoreTests: XCTestCase {
     }
     @MainActor func testSeparateRowsResumeBeforeGradeAndOneActualAttempt() async throws {
         let root=try workspace(), raw=try data("计算机"), powerRaw=try data("电力系统")
-        let power=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:powerRaw,now:now);ready(power)
+        let power=legacyStore(subject:.power,baseDirectory:root,courseData:powerRaw,now:now);ready(power)
         let powerBytes=try Data(contentsOf:pointer(root,"power")), old=root.appendingPathComponent("HandbookWordRecall/computer/current.json")
         try FileManager.default.createDirectory(at:old.deletingLastPathComponent(),withIntermediateDirectories:true)
         let sentinel=Data("untouched legacy-state".utf8);try sentinel.write(to:old)
-        let s=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now);ready(s)
+        let s=legacyStore(subject:.computer,baseDirectory:root,courseData:raw,now:now);ready(s)
         XCTAssertEqual(s.entries.map(\.id),["unit#1","unit#3","unit#extra-a"])
         XCTAssertEqual(s.stats(on:now)?.total,3);XCTAssertEqual(s.firstPassRemaining,3)
         XCTAssertEqual(s.engine?.record.migration.sourceRecords,[])
@@ -170,7 +286,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
         XCTAssertEqual(s.engine?.record.attempts.count,0)
         s.reveal(token:shown.id,now:now);ready(s);XCTAssertEqual(s.presentation?.revealed,true)
         let currentFile=pointer(root,"computer"), checkpoint=try Data(contentsOf:currentFile)
-        let resumed=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now);ready(resumed)
+        let resumed=legacyStore(subject:.computer,baseDirectory:root,courseData:raw,now:now);ready(resumed)
         XCTAssertEqual(try Data(contentsOf:currentFile),checkpoint)
         XCTAssertEqual(resumed.presentation?.id,shown.id);XCTAssertEqual(resumed.current?.row.ref,item.row.ref)
         let tomorrow=now.addingTimeInterval(86_400)
@@ -190,7 +306,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
     }
     @MainActor func testFamiliarPostponeAndRequeueRemainDistinct() async throws {
         let root=try workspace(),raw=try data("电力系统")
-        let s=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(s)
+        let s=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(s)
         s.start(now:now);ready(s)
         let a=try XCTUnwrap(s.presentation), firstRef=try XCTUnwrap(s.current).id
         s.postpone(token:a.id,now:now);ready(s);XCTAssertNotEqual(s.presentation?.id,a.id)
@@ -201,36 +317,36 @@ final class RefinedMemoryStoreTests: XCTestCase {
         XCTAssertTrue(s.familiarRefs.contains(bRef)); XCTAssertTrue(s.engine?.record.attempts.isEmpty == true)
         s.requeue(ref:bRef,now:now);ready(s)
         XCTAssertFalse(s.familiarRefs.contains(bRef)); XCTAssertTrue(s.engine?.record.attempts.isEmpty == true)
-        let reopened=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(reopened)
+        let reopened=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(reopened)
         XCTAssertEqual(reopened.engine?.record,s.engine?.record)
     }
     @MainActor func testDamagedOrChangedCourseCannotOverwriteCurrent() async throws {
         let root=try workspace(), course=try data("计算机")
-        let s=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:course,now:now);ready(s)
+        let s=legacyStore(subject:.computer,baseDirectory:root,courseData:course,now:now);ready(s)
         let url=pointer(root,"computer"), bytes=try Data(contentsOf:url)
-        let changed=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:try data("计算机",variant:"?"),now:now)
+        let changed=legacyStore(subject:.computer,baseDirectory:root,courseData:try data("计算机",variant:"?"),now:now)
         XCTAssertTrue(changed.blocked);XCTAssertEqual(try Data(contentsOf:url),bytes)
-        let wrong=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:course,now:now)
+        let wrong=legacyStore(subject:.power,baseDirectory:root,courseData:course,now:now)
         XCTAssertTrue(wrong.blocked);XCTAssertFalse(FileManager.default.fileExists(atPath:pointer(root,"power").path))
         let broken=Data("{broken".utf8);try broken.write(to:url)
-        let reload=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:course,now:now)
+        let reload=legacyStore(subject:.computer,baseDirectory:root,courseData:course,now:now)
         XCTAssertTrue(reload.blocked);XCTAssertNil(reload.engine)
         s.start(now:now);XCTAssertTrue(s.blocked);XCTAssertEqual(try Data(contentsOf:url),broken)
     }
     @MainActor func testWriteFailureBeforeOrAfterRenameDoesNotCount() async throws {
         for afterRename in [false,true] {
             let root=try workspace(), raw=try data("计算机")
-            let initial=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
+            let initial=legacyStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
             initial.start(now:now);ready(initial);let p=try XCTUnwrap(initial.presentation)
             initial.reveal(token:p.id,now:now);ready(initial)
             let url=pointer(root,"computer"), before=try Data(contentsOf:url)
-            let fail=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now) { d,u in
+            let fail=legacyStore(subject:.computer,baseDirectory:root,courseData:raw,now:now) { d,u in
                 if afterRename { try DurableFile.write(d,to:u) }
                 throw NSError(domain:"SyntheticWriteFailure",code:1)
             };ready(fail)
             fail.grade(remembered:true,token:p.id,now:now);XCTAssertTrue(fail.blocked)
             XCTAssertEqual(fail.engine?.record.attempts.count,0);XCTAssertEqual(try Data(contentsOf:url),before)
-            let relaunch=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
+            let relaunch=legacyStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
             ready(relaunch);XCTAssertEqual(relaunch.presentation?.id,p.id);XCTAssertEqual(relaunch.presentation?.revealed,true)
             XCTAssertEqual(relaunch.engine?.record.attempts.count,0)
         }
@@ -238,7 +354,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
 
     @MainActor func testAdditionsKeepLiveTaskAndAppendUnlearnedQuestionOnlyOnce() async throws {
         let root=try workspace(), raw=try data("电力系统"), extra=try supplement(for:raw)
-        let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
         old.start(now:now);ready(old)
         old.markFamiliar(token:try XCTUnwrap(old.presentation).id,now:now)
         let recall=try XCTUnwrap(old.presentation)
@@ -246,7 +362,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
         let pending=try XCTUnwrap(old.presentation)
         old.reveal(token:pending.id,now:now);ready(old)
         let url=pointer(root,"power"), before=try Data(contentsOf:url), previous=try XCTUnwrap(old.engine)
-        let updated=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
+        let updated=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
         ready(updated)
         let engine=try XCTUnwrap(updated.engine), newID="refined-power:unit#brief"
         XCTAssertEqual(engine.record.cardIDs,previous.record.cardIDs+[newID])
@@ -263,7 +379,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
         let backup=url.deletingLastPathComponent().appendingPathComponent("before-additions-"+StudySHA256.hex(before)+".json")
         XCTAssertEqual(try Data(contentsOf:backup),before)
         let migrated=try Data(contentsOf:url)
-        let resumed=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
+        let resumed=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
         ready(resumed);XCTAssertEqual(try Data(contentsOf:url),migrated)
         XCTAssertEqual(resumed.engine?.record,engine.record)
         old.grade(remembered:true,token:pending.id,now:now);XCTAssertTrue(old.blocked)
@@ -271,40 +387,40 @@ final class RefinedMemoryStoreTests: XCTestCase {
         resumed.grade(remembered:true,token:pending.id,now:now);ready(resumed)
         XCTAssertEqual(resumed.engine?.record.attempts.count,previous.record.attempts.count+1)
         let later=try Data(contentsOf:url)
-        let downgrade=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        let downgrade=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
         XCTAssertTrue(downgrade.blocked);XCTAssertEqual(try Data(contentsOf:url),later)
         XCTAssertEqual(try Data(contentsOf:backup),before)
     }
 
     @MainActor func testInvalidOrFailedAdditionLeavesOldJournalAvailableForRetry() async throws {
         let root=try workspace(),raw=try data("电力系统"),extra=try supplement(for:raw)
-        let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(old)
+        let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(old)
         let url=pointer(root,"power"), before=try Data(contentsOf:url)
         for invalid in [try supplement(for:raw,ref:"unit#1"),try supplement(for:raw,group:"unknown"),
                         try supplement(for:Data("different".utf8))] {
-            let refused=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:invalid,now:now)
+            let refused=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:invalid,now:now)
             XCTAssertTrue(refused.blocked);XCTAssertNil(refused.engine)
             XCTAssertEqual(try Data(contentsOf:url),before)
         }
-        let failed=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now) { bytes,destination in
+        let failed=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now) { bytes,destination in
             try DurableFile.write(bytes,to:destination)
             if destination==url { throw NSError(domain:"SyntheticAfterRename",code:1) }
         }
         XCTAssertTrue(failed.blocked);XCTAssertEqual(try Data(contentsOf:url),before)
-        let retry=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
+        let retry=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
         ready(retry);XCTAssertEqual(retry.stats(on:now)?.unintroduced,4)
-        let fresh=RefinedMemoryStore(subject:.power,baseDirectory:try workspace(),courseData:raw,supplementData:extra,now:now)
+        let fresh=legacyStore(subject:.power,baseDirectory:try workspace(),courseData:raw,supplementData:extra,now:now)
         ready(fresh);XCTAssertEqual(fresh.engine?.record.cardIDs,retry.engine?.record.cardIDs)
         XCTAssertEqual(fresh.engine?.record.contentChanges?.count ?? 0,0)
     }
 
     @MainActor func testLearnerFinishedBaseGetsOnlyTheAddedQuestionNext() async throws {
         let root=try workspace(),raw=try data("电力系统"),extra=try supplement(for:raw)
-        let base=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        let base=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
         base.start(now:now)
         for _ in base.entries { base.markFamiliar(token:try XCTUnwrap(base.presentation).id,now:now) }
         XCTAssertEqual(base.firstPassRemaining,0)
-        let grown=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
+        let grown=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
         ready(grown);XCTAssertEqual(grown.firstPassRemaining,1)
         grown.start(now:now);ready(grown)
         XCTAssertEqual(grown.current?.id,"unit#brief");XCTAssertEqual(grown.presentation?.revealed,false)
@@ -314,7 +430,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
     @MainActor func testWordingRevisionDoesNotRewriteTheStudyRecord() async throws {
         let root=try workspace(), raw=try twoGroups()
         let extra=try supplement(for:raw)
-        let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
+        let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,now:now)
         ready(old)
         old.start(now:now)
         let shown=try XCTUnwrap(old.current)
@@ -327,11 +443,11 @@ final class RefinedMemoryStoreTests: XCTestCase {
             try JSONSerialization.data(withJSONObject:["subject":"power","baseSHA256":anchor,
                 "additions":[],"revisions":[fix]],options:.sortedKeys)
         }
-        let invalid=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,
+        let invalid=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,
                                        wordingData:try patch(anchor:StudySHA256.hex(raw)),now:now)
         XCTAssertTrue(invalid.blocked)
         XCTAssertEqual(try Data(contentsOf:pointer(root,"power")),before)
-        let updated=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,
+        let updated=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,
                                        wordingData:try patch(anchor:StudySHA256.hex(extra)),now:now)
         ready(updated)
         XCTAssertEqual(try Data(contentsOf:pointer(root,"power")),before)
@@ -357,20 +473,20 @@ final class RefinedMemoryStoreTests: XCTestCase {
         var new=prior
         new["additions"]=earlyRows+[last]
         let current=try JSONSerialization.data(withJSONObject:new,options:.sortedKeys)
-        let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:previous,
+        let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:previous,
                                    previousSupplementData:early,now:now);ready(old)
         old.start(now:now)
         let activity=try XCTUnwrap(old.presentation)
         old.reveal(token:activity.id,now:now)
         let saved=try XCTUnwrap(old.engine).record
         XCTAssertTrue(saved.cardIDs.firstIndex(of:"refined-power:"+ref)! < saved.cardIDs.firstIndex(of:"refined-power:other#1")!)
-        let replacement=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:current,
+        let replacement=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:current,
                                            previousSupplementData:previous,earlierSupplementData:early,now:now)
         ready(replacement)
         XCTAssertEqual(replacement.presentation,old.presentation)
         XCTAssertEqual(replacement.engine?.record.cardIDs,saved.cardIDs+["refined-power:unit#latest"])
         XCTAssertEqual(replacement.entries.first(where:{$0.id==ref})?.row.a,oldA+"，先核条件。")
-        let reopened=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:current,
+        let reopened=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:current,
                                         previousSupplementData:previous,earlierSupplementData:early,now:now)
         ready(reopened)
         XCTAssertEqual(reopened.presentation,old.presentation)
@@ -387,8 +503,8 @@ final class RefinedMemoryStoreTests: XCTestCase {
              "row":["ref":"unit#"+suffix,"q":"检查"+suffix,"a":"比较条件","kind":"判断","how":"B","note":"","colors":[]] as [String:Any]]
         }
         let first=addition("before"), second=addition("after"), oldExtra=try overlay([first]), newExtra=try overlay([first,second])
-        let original=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(original)
-        let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:oldExtra,now:now);ready(old)
+        let original=legacyStore(subject:.power,baseDirectory:root,courseData:raw,now:now);ready(original)
+        let old=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:oldExtra,now:now);ready(old)
         old.start(now:now)
         old.markFamiliar(token:try XCTUnwrap(old.presentation).id,now:now)
         let next=try XCTUnwrap(old.presentation)
@@ -400,10 +516,10 @@ final class RefinedMemoryStoreTests: XCTestCase {
         var alteredBytes=oldExtra;alteredBytes.append(0x0a)
         for (resource,prior) in [(try overlay([changedSource,second]),oldExtra),(try overlay([second,first]),oldExtra),
                                  (try overlay([second]),oldExtra),(newExtra,alteredBytes)] {
-            let refused=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:resource,previousSupplementData:prior,now:now)
+            let refused=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:resource,previousSupplementData:prior,now:now)
             XCTAssertTrue(refused.blocked);XCTAssertEqual(try Data(contentsOf:file),before)
         }
-        let updated=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:newExtra,previousSupplementData:oldExtra,now:now)
+        let updated=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:newExtra,previousSupplementData:oldExtra,now:now)
         ready(updated)
         XCTAssertEqual(updated.engine?.record.cardIDs,oldRecord.cardIDs+["refined-power:unit#after"])
         XCTAssertEqual(updated.presentation,old.presentation);XCTAssertEqual(updated.familiarRefs,old.familiarRefs)
@@ -412,7 +528,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
         let backup=file.deletingLastPathComponent().appendingPathComponent("before-additions-"+StudySHA256.hex(before)+".json")
         XCTAssertEqual(try Data(contentsOf:backup),before)
         let checkpoint=try Data(contentsOf:file)
-        let reopened=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:newExtra,previousSupplementData:oldExtra,now:now)
+        let reopened=legacyStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:newExtra,previousSupplementData:oldExtra,now:now)
         ready(reopened);XCTAssertEqual(try Data(contentsOf:file),checkpoint)
         reopened.grade(remembered:true,token:pending.id,now:now);ready(reopened)
         XCTAssertEqual(reopened.engine?.record.attempts.count,oldRecord.attempts.count+1)

@@ -614,6 +614,14 @@ final class ProfessionalRecallEngine {
         return try cardValues()[index]
     }
 
+    func packedCardsByID() throws -> [String: UInt32] {
+        let values = try cardValues()
+        let active = Set(activeCardIDs)
+        return Dictionary(uniqueKeysWithValues: zip(record.cardIDs,values).map { id, value in
+            (id, record.deferredCards?[id]?.packed ?? (active.contains(id) ? value : record.parkedCards?[id]?.packed ?? 0))
+        })
+    }
+
     func stats(on day: UInt32) throws -> ProfessionalRecallStats {
         let raw = try cardValues(), allowed = Set(activeCardIDs)
         let values = record.cardIDs.enumerated().filter { allowed.contains($0.element) }.map {

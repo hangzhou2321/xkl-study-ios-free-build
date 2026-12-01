@@ -129,6 +129,7 @@ struct RefinedMemoryView: View {
             VStack(alignment: .leading, spacing: 18) {
                 let stats = store.stats()
                 Text("继续背卡").font(.title2.weight(.semibold))
+                Text("冲刺双 FSRS · 错卡次日复测").font(.subheadline).foregroundStyle(.secondary)
                 if let stats {
                     Text("已接触 \(stats.introduced) / \(stats.total) 问　·　到期 \(stats.due) 问")
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -138,8 +139,20 @@ struct RefinedMemoryView: View {
                     store.start()
                     if store.current != nil { setStudying(true); startFeedback() }
                 } label: {
-                    Label("继续背卡", systemImage: "play.fill").frame(maxWidth: .infinity, minHeight: 36)
+                    Label(store.isSupplementalRound ? "继续补测" : "继续背卡", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity, minHeight: 36)
                 }.buttonStyle(.borderedProminent).accessibilityIdentifier("refined-start")
+                TimelineView(.periodic(from:.now,by:30)) { context in
+                    let count=store.supplementCount(on:context.date)
+                    if count > 0 {
+                        Button {
+                            store.startSupplement()
+                            if store.current != nil { setStudying(true); startFeedback() }
+                        } label: {
+                            Label("可选补测 \(count) 问", systemImage:"arrow.clockwise")
+                        }.accessibilityIdentifier("refined-supplement")
+                    }
+                }
                 Button("已熟记 \(store.familiarRefs.count) 问") { directory = .familiar }
                     .accessibilityIdentifier("refined-known")
             }.frame(maxWidth: 600, alignment: .leading).padding()
@@ -172,7 +185,8 @@ struct RefinedMemoryView: View {
                     }.buttonStyle(.borderedProminent).accessibilityIdentifier("refined-reveal")
                 }
                 HStack {
-                    Text("只评当前小问").font(.caption).foregroundStyle(.secondary)
+                    Text(store.isSupplementalRound ? "补测不改复习日期" : "说出关键判断就算对")
+                        .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("稍后") { startFeedback(); store.postpone(token: p.id) }
                         .font(.subheadline).disabled(!store.canPostpone)
