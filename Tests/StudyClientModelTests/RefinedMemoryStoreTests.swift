@@ -14,14 +14,14 @@ final class RefinedMemoryStoreTests: XCTestCase {
         RefinedMemoryStore(subject:subject,baseDirectory:baseDirectory,courseData:courseData,
             supplementData:supplementData,previousSupplementData:previousSupplementData,
             earlierSupplementData:earlierSupplementData,wordingData:wordingData,referenceScopeData:referenceScopeData,
-            teachingLayoutData:teachingLayoutData,now:now,useSprint:false,writer:writer)
+            teachingLayoutData:teachingLayoutData,now:now,useSprint:false,fiveRepeats:false,writer:writer)
     }
 
     @MainActor func testBothCoursesGraduateFirstCorrectAndKeepOptionalPracticeOutOfDailySchedule() throws {
         for (subject,name) in [(ConceptSubject.power,"电力系统"),(.computer,"计算机")] {
             let root=try workspace(), raw=try data(name)
             func open() -> RefinedMemoryStore {
-                RefinedMemoryStore(subject:subject,baseDirectory:root,courseData:raw,now:now)
+                RefinedMemoryStore(subject:subject,baseDirectory:root,courseData:raw,now:now,useSprint:true)
             }
             var store=open(); ready(store)
             let later=now.addingTimeInterval(600), tomorrow=now.addingTimeInterval(86_400)
@@ -82,7 +82,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
         XCTAssertNotEqual(pending.cardID,miss.cardID)
         old.reveal(token:pending.id,now:now)
         let archived=try XCTUnwrap(old.engine?.record), saved=try Data(contentsOf:pointer(root,"power"))
-        let store=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        let store=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now,useSprint:true)
         ready(store)
         XCTAssertEqual(store.presentation,old.presentation)
         XCTAssertTrue(store.presentation?.revealed == true)
@@ -94,7 +94,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
         XCTAssertEqual(store.sprint?.attempts.count,1)
         XCTAssertEqual(store.sprint?.cards[miss.cardID]?.due,UInt32(try ConceptCalendar.studyDay(now))+1)
         XCTAssertEqual(store.firstPassRemaining,0)
-        let reopened=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        let reopened=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now,useSprint:true)
         ready(reopened)
         XCTAssertEqual(reopened.engine?.record,archived)
         XCTAssertEqual(reopened.sprint,store.sprint)
@@ -104,19 +104,19 @@ final class RefinedMemoryStoreTests: XCTestCase {
 
     @MainActor func testSprintWriteFailureDoesNotCountAGradeOrEraseTheLegacyRecord() throws {
         let root=try workspace(),raw=try data("计算机")
-        let initial=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
+        let initial=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now,useSprint:true)
         initial.start(now:now)
         let token=try XCTUnwrap(initial.presentation?.id)
         initial.reveal(token:token,now:now)
         let url=pointer(root,"computer"),before=try Data(contentsOf:url)
-        let failing=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now) { data,url in
+        let failing=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now,useSprint:true) { data,url in
             try DurableFile.write(data,to:url)
             throw NSError(domain:"SprintAfterRename",code:1)
         }
         failing.grade(remembered:false,token:token,now:now)
         XCTAssertTrue(failing.blocked)
         XCTAssertEqual(try Data(contentsOf:url),before)
-        let reopened=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now)
+        let reopened=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:raw,now:now,useSprint:true)
         ready(reopened)
         XCTAssertEqual(reopened.presentation,initial.presentation)
         XCTAssertEqual(reopened.sprint?.attempts.count,0)
@@ -133,7 +133,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
         }
         raw["cards"]=groups
         let course=try JSONSerialization.data(withJSONObject:raw,options:.sortedKeys)
-        let store=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:course,now:now)
+        let store=RefinedMemoryStore(subject:.computer,baseDirectory:root,courseData:course,now:now,useSprint:true)
         ready(store)
         store.start(now:now)
         XCTAssertEqual(store.sprint?.queue.count,25)
@@ -147,6 +147,39 @@ final class RefinedMemoryStoreTests: XCTestCase {
         XCTAssertEqual(store.firstPassRemaining,1)
         store.start(now:now)
         XCTAssertEqual(store.current?.id,"unit#26")
+    }
+
+    @MainActor func testReturnToEnglishPreservesSprintProgressAndUsesFiveRepetitions() throws {
+        for (subject,name) in [(ConceptSubject.power,"电力系统"),(.computer,"计算机")] {
+            let root=try workspace(), raw=try data(name)
+            let old=RefinedMemoryStore(subject:subject,baseDirectory:root,courseData:raw,now:now,useSprint:true)
+            old.start(now:now)
+            let pass=try XCTUnwrap(old.presentation)
+            old.reveal(token:pass.id,now:now); old.grade(remembered:true,token:pass.id,now:now)
+            let miss=try XCTUnwrap(old.presentation)
+            old.reveal(token:miss.id,now:now); old.grade(remembered:false,token:miss.id,now:now)
+            let pending=try XCTUnwrap(old.presentation)
+            old.reveal(token:pending.id,now:now)
+            let url=pointer(root,subject.rawValue), before=try Data(contentsOf:url)
+            let store=RefinedMemoryStore(subject:subject,baseDirectory:root,courseData:raw,now:now)
+            ready(store)
+            XCTAssertFalse(store.usesSprint)
+            XCTAssertEqual(store.presentation,old.presentation)
+            XCTAssertEqual(store.stats(on:now)?.recalled,1)
+            XCTAssertEqual(store.stats(on:now)?.forgotten,1)
+            XCTAssertEqual(store.stats(on:now)?.due,0)
+            XCTAssertEqual(store.stats(on:now.addingTimeInterval(86_400))?.due,1)
+            let backup=url.deletingLastPathComponent().appendingPathComponent("before-pocket-five-"+StudySHA256.hex(before)+".json")
+            XCTAssertEqual(try Data(contentsOf:backup),before)
+            store.grade(remembered:false,token:pending.id,now:now)
+            ready(store)
+            let saved=try XCTUnwrap(store.engine?.transferState(for:pending.cardID,sourceScope:"test"))
+            XCTAssertEqual(saved.stageMask,0b00111110)
+            let reopened=RefinedMemoryStore(subject:subject,baseDirectory:root,courseData:raw,now:now)
+            ready(reopened)
+            XCTAssertEqual(reopened.stats(on:now)?.forgotten,2)
+            XCTAssertEqual(reopened.engine?.record,store.engine?.record)
+        }
     }
     private func data(_ name:String, variant:String="") throws -> Data {
         let rows:[[String:Any]]=[

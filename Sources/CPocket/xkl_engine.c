@@ -343,7 +343,7 @@ bool xkl_engine_current_is_new(const xkl_engine_t *e) {
     return t->stage == 0 && a->failed_round == 0 && a->packed == 0;
 }
 static bool answer_with_plan(xkl_engine_t *e, int answer, int64_t at,
-    bool enabled, uint32_t first_sequence, uint32_t exam_plan,
+    bool enabled, uint32_t first_sequence, uint32_t exam_plan, bool five_repeats,
     xkl_policy_result_t *result, xkl_exam_result_t *exam) {
     xkl_policy_result_t decision = {0};
     xkl_exam_result_t exam_decision = {.version = 1, .plan = exam_plan};
@@ -381,11 +381,13 @@ static bool answer_with_plan(xkl_engine_t *e, int answer, int64_t at,
     pocket_word_answer_t schedule_answer = exam_plan >= 3u ?
         POCKET_WORD_WRONG : (pocket_word_answer_t)answer;
     if (!pocket_word_answer(&next, schedule_answer, card_read, e)) return false;
-    if (exam_plan == 1u || exam_plan == 3u) {
+    const bool shorten_exam = exam_plan == 1u || exam_plan == 3u;
+    if (shorten_exam || (five_repeats && answer == POCKET_WORD_WRONG)) {
         unsigned kept = 0, old = next.body.length;
         for (unsigned i = 0; i < old; ++i) {
             pocket_token_t t = next.body.queue[i];
-            if (t.slot != slot || t.stage == 1u || t.stage == 4u || t.stage == 7u)
+            const bool keep = shorten_exam ? t.stage == 1u || t.stage == 4u || t.stage == 7u : t.stage <= 5u;
+            if (t.slot != slot || keep)
                 next.body.queue[kept++] = t;
         }
         memset(next.body.queue + kept, 0, (old - kept) * sizeof(next.body.queue[0]));
@@ -406,11 +408,14 @@ static bool answer_with_plan(xkl_engine_t *e, int answer, int64_t at,
 }
 bool xkl_engine_answer_conservative(xkl_engine_t *e, int answer, int64_t at,
                                    bool enabled, uint32_t first, xkl_policy_result_t *result) {
-    return answer_with_plan(e, answer, at, enabled, first, 0, result, NULL);
+    return answer_with_plan(e, answer, at, enabled, first, 0, false, result, NULL);
+}
+bool xkl_engine_answer_refined_five(xkl_engine_t *e, int answer, int64_t at) {
+    return answer_with_plan(e, answer, at, false, 0, 0, true, NULL, NULL);
 }
 bool xkl_engine_answer_exam(xkl_engine_t *e, int answer, int64_t at,
     bool enabled, uint32_t first, uint32_t plan, xkl_policy_result_t *policy, xkl_exam_result_t *exam) {
-    return answer_with_plan(e, answer, at, enabled, first, plan, policy, exam);
+    return answer_with_plan(e, answer, at, enabled, first, plan, false, policy, exam);
 }
 uint32_t xkl_engine_current_repeats(const xkl_engine_t *e) {
     if (!live_ready(e) || !e->state.body.length) return 0;

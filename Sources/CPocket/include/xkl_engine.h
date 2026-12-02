@@ -139,6 +139,7 @@ bool xkl_engine_postpone_professional(xkl_engine_t *engine, int64_t uptime_us);
  * reveal; other grades require reveal. Display the same whole-word meanings
  * for partial repair, then call answer(3) only when the user finishes reading. */
 bool xkl_engine_answer(xkl_engine_t *engine, int answer, int64_t uptime_us);
+bool xkl_engine_answer_refined_five(xkl_engine_t *engine, int answer, int64_t uptime_us);
 bool xkl_engine_answer_conservative(xkl_engine_t *engine, int answer, int64_t uptime_us,
                                    bool enabled, uint32_t first_sequence, xkl_policy_result_t *result);
 /* Question-only experiment: plan 0 keeps the original algorithm, plan 1 is

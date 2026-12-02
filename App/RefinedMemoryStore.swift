@@ -129,9 +129,11 @@ final class RefinedMemoryStore: ObservableObject {
         let format: String, subject: ConceptSubject, courseSHA256: String
         let record: ProfessionalRecallRecord
         var sprint: RefinedSprintState? = nil
+        var sprintArchive: RefinedSprintState? = nil
     }
     private static let format = "refined-memory-pocket-v1"
     private static let sprintFormat = "refined-memory-sprint-v2"
+    private static let pocketFiveFormat = "refined-memory-pocket-five-v3"
     let subject: ConceptSubject
     @Published private(set) var course: RefinedMemoryCourse?
     @Published private(set) var engine: ProfessionalRecallEngine?
@@ -143,6 +145,8 @@ final class RefinedMemoryStore: ObservableObject {
     private var index: [String:Int] = [:]
     private var teachingSlots: [UInt16]?
     private var courseSHA = "", committedSHA = ""
+    private var sprintArchive: RefinedSprintState?
+    private let fiveRepeats: Bool
     private let directory: URL, currentURL: URL
     private let writer: (Data, URL) throws -> Void
     private var namespace: String { "refined-" + subject.rawValue + ":" }
@@ -153,9 +157,9 @@ final class RefinedMemoryStore: ObservableObject {
          earlierSupplementData: Data? = nil,
          wordingData: Data? = nil, referenceScopeData: Data? = nil,
          teachingLayoutData: Data? = nil,
-         now: Date = Date(), useSprint: Bool = true,
+         now: Date = Date(), useSprint: Bool = false, fiveRepeats: Bool = true,
          writer: @escaping (Data,URL) throws -> Void = DurableFile.write) {
-        self.subject = subject; self.writer = writer
+        self.subject = subject; self.writer = writer; self.fiveRepeats = fiveRepeats
         let base = baseDirectory ?? FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         self.directory = base.appendingPathComponent("RefinedMemory",isDirectory:true)
             .appendingPathComponent(subject.rawValue,isDirectory:true)
@@ -357,7 +361,8 @@ final class RefinedMemoryStore: ObservableObject {
             if names.contains(currentURL.lastPathComponent) {
                 let existing = try Self.read(currentURL)
                 let saved = try JSONDecoder().decode(Disk.self,from:existing)
-                guard saved.subject == subject, saved.format == (saved.sprint == nil ? Self.format : Self.sprintFormat) else {
+                let format = saved.sprintArchive != nil ? Self.pocketFiveFormat : saved.sprint != nil ? Self.sprintFormat : Self.format
+                guard saved.subject == subject, saved.format == format, saved.sprint == nil || saved.sprintArchive == nil else {
                     throw ExamError.invalid("现有新版精讲记录与课程不匹配；原记录已保留。")
                 }
                 let sameCourse = saved.courseSHA256 == courseSHA
@@ -370,11 +375,23 @@ final class RefinedMemoryStore: ObservableObject {
                 let updated = try ProfessionalRecallEngine(deck:savedDeck,record:saved.record)
                 var sprintState = saved.sprint
                 try sprintState?.validate(ids:Set(saved.record.cardIDs))
+                sprintArchive = saved.sprintArchive
+                try sprintArchive?.validate(ids:Set(saved.record.cardIDs))
                 let changedScope = scopeData != nil && Set(updated.activeCardIDs) != activeIDs
                 if !sameCourse || changedScope {
                     try updated.reconcile(to:activeAppendOrder,retaining:appendOrder.cards,now:now)
                     sprintState?.restrictQueue(to:activeIDs)
-                    let label = sameCourse ? "before-scope-" : "before-additions-"
+                }
+                let returningToPocket = !useSprint && fiveRepeats && sprintState != nil
+                if returningToPocket, let activeSprint=sprintState {
+                    let transfer=try activeSprint.pocketProjection(legacy:updated,asOf:now)
+                    try updated.importRefinedSchedule(transfer.values,resume:transfer.resume,now:now)
+                    sprintArchive=saved.sprint
+                    sprintState=nil
+                    _ = try ProfessionalRecallEngine(deck:updated.deck,record:updated.record)
+                }
+                if !sameCourse || changedScope || returningToPocket {
+                    let label = returningToPocket ? "before-pocket-five-" : sameCourse ? "before-scope-" : "before-additions-"
                     let backup = directory.appendingPathComponent(label+StudySHA256.hex(existing)+".json")
                     if !names.contains(backup.lastPathComponent) { try writer(existing,backup) }
                     guard try Self.read(backup) == existing, try Self.read(currentURL) == existing else {
@@ -384,7 +401,7 @@ final class RefinedMemoryStore: ObservableObject {
                     try replaceCurrent(with:bytes,previous:existing)
                     committedSHA = StudySHA256.hex(bytes)
                 } else { committedSHA = StudySHA256.hex(existing) }
-                if sprintState == nil, useSprint {
+                if sprintState == nil, useSprint, sprintArchive == nil {
                     sprintState = try RefinedSprintState(legacy:updated,ids:activeTeachingIDs,now:now)
                 }
                 sprint = sprintState
@@ -432,12 +449,14 @@ final class RefinedMemoryStore: ObservableObject {
     var firstPassRemaining: Int {
         if let sprint { return entries.count - entries.lazy.filter { sprint.cards[self.namespace+$0.id] != nil }.count }
         guard let engine else { return 0 }
+        if sprintArchive != nil, let stats=try? engine.stats(on:UInt32(ConceptCalendar.studyDay(Date()))) { return stats.unintroduced }
         let done = Set(engine.record.attempts.map(\.cardID))
         let familiar = familiarRefs
         return entries.reduce(0) { $0 + (familiar.contains($1.id) || done.contains(namespace+$1.id) ? 0 : 1) }
     }
     var canPostpone: Bool { sprint.map { $0.queue.count > 1 } ?? engine?.canPostpone ?? false }
     var isSupplementalRound: Bool { sprint?.supplemental ?? false }
+    var usesSprint: Bool { sprint != nil }
     private var orderedIDs: [String] { entries.map { namespace+$0.id } }
     func supplementCount(on now: Date) -> Int {
         guard let sprint, sprint.queue.isEmpty else { return 0 }
@@ -452,11 +471,22 @@ final class RefinedMemoryStore: ObservableObject {
         for attempt in sprint?.attempts ?? [] where attempt.firstPass && allowed.contains(attempt.cardID) {
             first[attempt.cardID] = attempt.at
         }
+        for attempt in sprintArchive?.attempts ?? [] where attempt.firstPass && allowed.contains(attempt.cardID) {
+            first[attempt.cardID] = min(first[attempt.cardID] ?? attempt.at,attempt.at)
+        }
         return first.values.filter { calendar.isDate($0,inSameDayAs:date) }.count
     }
     func stats(on date: Date = Date()) -> ProfessionalRecallStats? {
         guard let day = try? UInt32(ConceptCalendar.studyDay(date)), let engine else { return nil }
-        guard let sprint else { return try? engine.stats(on:day) }
+        guard let sprint else {
+            guard let stats=try? engine.stats(on:day) else { return nil }
+            guard let archived=sprintArchive else { return stats }
+            let recalled=archived.attempts.filter(\.remembered).count
+            return .init(total:stats.total,introduced:stats.introduced,unintroduced:stats.unintroduced,due:stats.due,
+                firstKnown:stats.firstKnown,scheduled:stats.scheduled,recalled:stats.recalled+recalled,
+                forgotten:stats.forgotten+archived.attempts.count-recalled,
+                legacyRemembered:stats.legacyRemembered,legacyForgotten:stats.legacyForgotten)
+        }
         let active = orderedIDs.compactMap { sprint.cards[$0] }
         let scheduled: [UInt32] = active.compactMap { $0.familiar ? nil : $0.due }
         let due = scheduled.filter { $0 <= day }.count
@@ -511,8 +541,8 @@ final class RefinedMemoryStore: ObservableObject {
     }
     private func encode(_ r: ProfessionalRecallRecord,sprint: RefinedSprintState? = nil) throws -> Data {
         let enc = JSONEncoder(); enc.outputFormatting = [.sortedKeys]
-        return try enc.encode(Disk(format:sprint == nil ? Self.format : Self.sprintFormat,
-                                  subject:subject,courseSHA256:courseSHA,record:r,sprint:sprint))
+        let format = sprintArchive != nil ? Self.pocketFiveFormat : sprint != nil ? Self.sprintFormat : Self.format
+        return try enc.encode(Disk(format:format,subject:subject,courseSHA256:courseSHA,record:r,sprint:sprint,sprintArchive:sprintArchive))
     }
     private func replaceCurrent(with bytes:Data,previous:Data) throws {
         do {
@@ -587,9 +617,9 @@ final class RefinedMemoryStore: ObservableObject {
             return
         }
         guard let e=engine, let p=presentation, p.id == token else { return }
-        let first = !e.record.attempts.contains(where:{$0.cardID == p.cardID}) && !familiarRefs.contains(current?.id ?? "")
+        let first = sprintArchive?.cards[p.cardID] == nil && !e.record.attempts.contains(where:{$0.cardID == p.cardID}) && !familiarRefs.contains(current?.id ?? "")
         let count=e.record.attempts.count
-        if change({ try $0.grade(remembered:remembered,token:token,now:now) }),
+        if change({ try $0.grade(remembered:remembered,token:token,now:now,fiveRepeats:fiveRepeats) }),
            let attempt=engine?.record.attempts.last, engine?.record.attempts.count==count+1, attempt.presentationID==token {
             HourlyStudyAnswer(area:subject.rawValue,itemID:attempt.cardID,at:attempt.at,firstPass:first).post()
         }
@@ -690,6 +720,34 @@ struct RefinedSprintState: Codable, Equatable {
               lastAt?.timeIntervalSince1970.isFinite ?? true else {
             throw ExamError.invalid("冲刺双 FSRS 的小问编号、断点或自评记录不一致，原记录已保留。")
         }
+    }
+
+    @MainActor func pocketProjection(legacy: ProfessionalRecallEngine, asOf now: Date) throws
+        -> (values: [String: UInt32], resume: ProfessionalRecallPresentation?) {
+        _ = try day(on:now)
+        let before=try legacy.packedCardsByID()
+        let learned: UInt32 = 1 << 20, familiar: UInt32 = 1 << 21
+        let intervals: [UInt32] = [1,2,3,5,7,10,15,30,90,180]
+        let values = Dictionary(uniqueKeysWithValues:legacy.activeCardIDs.map { id -> (String,UInt32) in
+            let old=before[id] ?? 0
+            guard let card=cards[id] else { return (id,old) }
+            if card.familiar { return (id,(old & ~(1 << 22)) | familiar) }
+            guard let due=card.due else { return (id,learned | 65_535) }
+            let oldLevel=(old >> 16) & 15
+            let gap=card.daily.map { due > $0.lastDay ? due-$0.lastDay : 1 } ?? 1
+            let level: UInt32
+            if (1...10).contains(oldLevel), old & 65_535 == due { level=oldLevel }
+            else { level=UInt32((intervals.firstIndex { $0 >= gap } ?? 9)+1) }
+            // Keep the recorded due day. An FSRS memory estimate cannot be
+            // translated exactly into a Pocket level, so use its current interval.
+            return (id,learned | (level << 16) | due)
+        })
+        let resume = presentation.flatMap { shown -> ProfessionalRecallPresentation? in
+            guard !supplemental, let packed=values[shown.cardID], packed & familiar == 0,
+                  packed & learned == 0 || ((packed >> 16) & 15) > 0 else { return nil }
+            return shown
+        }
+        return (values,resume)
     }
 
     mutating func restrictQueue(to active: Set<String>) {

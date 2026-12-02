@@ -96,6 +96,12 @@ final class PocketEngine {
         guard xkl_engine_answer(handle, answer, now) else { throw StudyError.engine("本次回答未保存。请先核对答案或导出已满的记录。") }
     }
 
+    func answerRefinedFive(_ answer: Int32) throws {
+        guard xkl_engine_answer_refined_five(handle,answer,now) else {
+            throw StudyError.engine("本次小问自评未保存，原进度已保留。")
+        }
+    }
+
     func answer(_ answer: Int32, policy: StudyAnalysisSettings) throws -> ReductionDecision? {
         var result=xkl_policy_result_t()
         guard xkl_engine_answer_conservative(handle, answer, now, policy.conservativeEnabled,

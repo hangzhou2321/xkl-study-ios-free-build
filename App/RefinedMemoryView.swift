@@ -129,7 +129,8 @@ struct RefinedMemoryView: View {
             VStack(alignment: .leading, spacing: 18) {
                 let stats = store.stats()
                 Text("继续背卡").font(.title2.weight(.semibold))
-                Text("冲刺双 FSRS · 错卡次日复测").font(.subheadline).foregroundStyle(.secondary)
+                Text(store.usesSprint ? "冲刺双 FSRS · 错卡次日复测" : "英语引擎 · 错卡当轮重现 5 次")
+                    .font(.subheadline).foregroundStyle(.secondary)
                 if let stats {
                     Text("已接触 \(stats.introduced) / \(stats.total) 问　·　到期 \(stats.due) 问")
                         .font(.subheadline).foregroundStyle(.secondary)

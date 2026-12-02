@@ -399,13 +399,14 @@ final class ProfessionalRecallEngine {
         }
     }
 
-    func grade(remembered: Bool, token: UUID, now: Date = Date()) throws {
+    func grade(remembered: Bool, token: UUID, now: Date = Date(), fiveRepeats: Bool = false) throws {
         guard let shown = record.presentation, shown.id == token else { return }
         guard shown.revealed else { throw ExamError.invalid("请先主动回忆并翻开答案，再自评。") }
         try startIfNeeded(now: now)
         try transaction {
             let before = try engine.info
-            if let decision = try engine.answer(remembered ? 0 : 1, policy: record.analysis) {
+            if fiveRepeats { try engine.answerRefinedFive(remembered ? 0 : 1) }
+            else if let decision = try engine.answer(remembered ? 0 : 1, policy: record.analysis) {
                 record.analysis.reductions.append(decision)
             }
             guard let event = try engine.events(from: before.log_records + 1).first(where: { $0.kind == 5 || $0.kind == 6 }) else {
@@ -620,6 +621,29 @@ final class ProfessionalRecallEngine {
         return Dictionary(uniqueKeysWithValues: zip(record.cardIDs,values).map { id, value in
             (id, record.deferredCards?[id]?.packed ?? (active.contains(id) ? value : record.parkedCards?[id]?.packed ?? 0))
         })
+    }
+
+    func importRefinedSchedule(_ values: [String: UInt32], resume: ProfessionalRecallPresentation?, now: Date) throws {
+        let active = Set(activeCardIDs)
+        guard Set(values.keys) == active, resume.map({ active.contains($0.cardID) }) ?? true else {
+            throw ExamError.invalid("新版背卡进度没有对应到原卡号。")
+        }
+        let slots = record.cardIDs
+        let previous = try engine.snapshot()
+        let enabled = slots.map { UInt8(active.contains($0) ? 1 : 0) }
+        let empty = [UInt8](repeating: 0, count: slots.count)
+        let stages = slots.map { UInt8($0 == resume?.cardID ? 1 : 0) }
+        try transaction {
+            // Change the active schedule at a metadata boundary, without adding grades.
+            try applyCollection(oldCount:slots.count,enabled:empty,values:slots.map { _ in 0 },stages:empty,failures:empty)
+            try applyCollection(oldCount:slots.count,enabled:enabled,values:slots.map { values[$0] ?? 0 },stages:stages,failures:empty)
+            record.deferredCards = [:]
+            record.contentChanges = (record.contentChanges ?? []) + [.init(at:now,
+                beforeSnapshot:previous,beforeSnapshotSHA256:StudySHA256.hex(previous),beforeCardIDs:slots,
+                beforeActiveCardIDs:activeCardIDs,beforeItems:deck.cards,parked:[],imported:[],afterActiveCardIDs:activeCardIDs)]
+            if resume?.revealed == true { try engine.reveal() }
+            try present(keeping:resume)
+        }
     }
 
     func stats(on day: UInt32) throws -> ProfessionalRecallStats {
