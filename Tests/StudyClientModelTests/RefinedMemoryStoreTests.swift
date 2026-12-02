@@ -181,6 +181,34 @@ final class RefinedMemoryStoreTests: XCTestCase {
             XCTAssertEqual(reopened.engine?.record,store.engine?.record)
         }
     }
+
+    @MainActor func testAppendedTeachingGroupKeepsExistingQuestionPositionsAndProgress() throws {
+        let root=try workspace(), raw=try data("电力系统")
+        let previous=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        previous.start(now:now)
+        let token=try XCTUnwrap(previous.presentation?.id)
+        previous.reveal(token:token,now:now)
+        previous.grade(remembered:true,token:token,now:now)
+        let old=try XCTUnwrap(previous.engine?.record)
+        let extra=try JSONSerialization.data(withJSONObject:[
+            "subject":"power","baseSHA256":StudySHA256.hex(raw),
+            "groups":[["key":"safety","title":"安全用电","chapter":"安全用电",
+                       "evidence":["label":"补充","detail":"合成讲义"]]],
+            "additions":[["group":"safety","row":["ref":"safety#voltage","q":"见哪两个位置？",
+                "a":"两脚","kind":"判断","how":"B","note":"","colors":[]],"source":"合成讲义"]]
+        ],options:.sortedKeys)
+        let layout=try JSONSerialization.data(withJSONObject:["subject":"power","courseSHA256":StudySHA256.hex(extra),
+                                                               "groups":["unit","safety"]])
+        let current=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,supplementData:extra,
+                                       teachingLayoutData:layout,now:now)
+        ready(current)
+        XCTAssertEqual(current.entries.map(\.id),previous.entries.map(\.id)+["safety#voltage"])
+        XCTAssertEqual(current.entries.last?.position,4)
+        XCTAssertEqual(current.entries.last?.group.title,"安全用电")
+        XCTAssertEqual(current.engine?.record.attempts,old.attempts)
+        XCTAssertEqual(current.presentation,previous.presentation)
+        XCTAssertEqual(current.firstPassRemaining,previous.firstPassRemaining+1)
+    }
     private func data(_ name:String, variant:String="") throws -> Data {
         let rows:[[String:Any]]=[
             ["ref":"unit#1","q":"先看哪个条件"+variant,"a":"先看边界","how":"A","kind":"直接认","note":"","colors":[["field":"a","color":"red","text":"边界","location":2]]],

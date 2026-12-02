@@ -46,6 +46,10 @@ struct RefinedMemoryCourse: Decodable {
     let cards: [Group]
 
     struct Supplement: Decodable {
+        struct NewGroup: Decodable {
+            let key, title, chapter: String
+            let evidence: Evidence
+        }
         struct Revision: Decodable {
             let ref, oldQ, oldA, q, a, source: String
             let recognize: String?
@@ -78,6 +82,7 @@ struct RefinedMemoryCourse: Decodable {
         let subject, baseSHA256: String
         let additions: [Addition]
         let revisions: [Revision]?
+        let groups: [NewGroup]?
     }
 
     func validatedDeck(for expected: ConceptSubject) throws -> RecallDeck {
@@ -155,6 +160,7 @@ final class RefinedMemoryStore: ObservableObject {
          recentSupplementData: Data? = nil,
          previousSupplementData: Data? = nil,
          earlierSupplementData: Data? = nil,
+         oldestSupplementData: Data? = nil,
          wordingData: Data? = nil, referenceScopeData: Data? = nil,
          teachingLayoutData: Data? = nil,
          now: Date = Date(), useSprint: Bool = false, fiveRepeats: Bool = true,
@@ -184,6 +190,7 @@ final class RefinedMemoryStore: ObservableObject {
             var recent = recentSupplementData
             var previous = previousSupplementData
             var earlier = earlierSupplementData
+            var oldest = oldestSupplementData
             var previousRegistries: [String:RecallDeck] = [:]
             if courseData == nil, extra == nil,
                let url = Bundle.main.url(forResource:subject.rawValue+"-additions",withExtension:"json",subdirectory:"RefinedMemory") {
@@ -201,7 +208,11 @@ final class RefinedMemoryStore: ObservableObject {
                let url = Bundle.main.url(forResource:subject.rawValue+"-recent-additions",withExtension:"json",subdirectory:"RefinedMemory") {
                 recent = try Self.read(url,limit:4*1024*1024)
             }
-            guard (recent == nil && previous == nil && earlier == nil) || extra != nil else {
+            if courseData == nil, oldest == nil,
+               let url = Bundle.main.url(forResource:subject.rawValue+"-oldest-additions",withExtension:"json",subdirectory:"RefinedMemory") {
+                oldest = try Self.read(url,limit:4*1024*1024)
+            }
+            guard [recent,previous,earlier,oldest].allSatisfy({ $0 == nil }) || extra != nil else {
                 throw ExamError.invalid("缺少新版本增补课程。")
             }
             if let extra {
@@ -209,7 +220,13 @@ final class RefinedMemoryStore: ObservableObject {
                 let revisions = supplement.revisions ?? []
                 guard supplement.subject == subject.rawValue, supplement.baseSHA256 == originalSHA,
                       !supplement.additions.isEmpty || !revisions.isEmpty else { throw ExamError.invalid("增补小问与本机原课程不符。") }
-                let groups = Dictionary(uniqueKeysWithValues:original.cards.map { ($0.key,$0) })
+                let sourceGroups = original.cards + (supplement.groups ?? []).map { group in
+                    RefinedMemoryCourse.Group(key:group.key,title:group.title,chapter:group.chapter,evidence:group.evidence,rows:[])
+                }
+                guard Set(sourceGroups.map(\.key)).count == sourceGroups.count else {
+                    throw ExamError.invalid("增补课程含重复卡组。")
+                }
+                let groups = Dictionary(uniqueKeysWithValues:sourceGroups.map { ($0.key,$0) })
                 let additions = Dictionary(grouping:supplement.additions,by:\.group)
                 guard additions.keys.allSatisfy({ groups[$0] != nil }) else { throw ExamError.invalid("增补小问的原卡组不存在。") }
                 let unique = Set(revisions.map(\.ref))
@@ -218,7 +235,7 @@ final class RefinedMemoryStore: ObservableObject {
                     throw ExamError.invalid("精简修订含重复编号或找不到原问。")
                 }
                 let edits = Dictionary(uniqueKeysWithValues:revisions.map { ($0.ref,$0) })
-                ordered = try original.cards.flatMap { group in
+                ordered = try sourceGroups.flatMap { group in
                     try group.rows.map { row -> (RefinedMemoryCourse.Group,RefinedMemoryCourse.Row) in
                         guard let edit = edits[row.ref] else { return (group,row) }
                         let display = try edit.applied(to:row)
@@ -235,7 +252,7 @@ final class RefinedMemoryStore: ObservableObject {
                     }
                 }
                 let displayed = Dictionary(grouping:ordered,by: { $0.0.key })
-                parsed = RefinedMemoryCourse(subject:original.subject,baseSHA256:original.baseSHA256,cards:original.cards.map { group in
+                parsed = RefinedMemoryCourse(subject:original.subject,baseSHA256:original.baseSHA256,cards:sourceGroups.map { group in
                     .init(key:group.key,title:group.title,chapter:group.chapter,evidence:group.evidence,
                           rows:(displayed[group.key] ?? []).map { $0.1 })
                 })
@@ -249,7 +266,7 @@ final class RefinedMemoryStore: ObservableObject {
                 appendOrder = RecallDeck(subject:subject,bankID:originalDeck.bankID,cards:originalDeck.cards+appended)
                 let stableItems = Dictionary(uniqueKeysWithValues:appendOrder.cards.map { ($0.id,$0) })
                 deck = RecallDeck(subject:subject,bankID:originalDeck.bankID,cards:merged.cards.compactMap { stableItems[$0.id] })
-                for prior in [recent,previous,earlier].compactMap({ $0 }) {
+                for prior in [recent,previous,earlier,oldest].compactMap({ $0 }) {
                     let count = try Self.validatePrevious(prior, current:extra, subject:subject, base:originalSHA,
                                                           revisionRefs:unique)
                     previousRegistries[StudySHA256.hex(prior)] = RecallDeck(subject:subject,bankID:originalDeck.bankID,
@@ -270,7 +287,7 @@ final class RefinedMemoryStore: ObservableObject {
                 let fixes = patch.revisions ?? []
                 let refs = Set(fixes.map(\.ref))
                 guard patch.subject == subject.rawValue, patch.baseSHA256 == courseSHA, patch.additions.isEmpty,
-                      !fixes.isEmpty, refs.count == fixes.count,
+                      patch.groups?.isEmpty ?? true, !fixes.isEmpty, refs.count == fixes.count,
                       refs.isSubset(of:Set(ordered.map { $0.1.ref })) else {
                     throw ExamError.invalid("卡面修订与本机课程不匹配。")
                 }
