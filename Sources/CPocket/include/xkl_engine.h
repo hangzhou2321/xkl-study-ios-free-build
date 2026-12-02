@@ -127,6 +127,8 @@ bool xkl_engine_start(xkl_engine_t *engine, uint32_t day, int64_t uptime_us);
  * admits unseen questions in the first unfinished teaching lesson. */
 bool xkl_engine_start_refined(xkl_engine_t *engine, uint32_t day, int64_t uptime_us,
                               const uint16_t *slots, uint32_t count);
+bool xkl_engine_start_exam_scope(xkl_engine_t *engine, uint32_t day, int64_t uptime_us,
+                                const uint16_t *slots, uint32_t count, uint32_t bank_count);
 bool xkl_engine_reveal(xkl_engine_t *engine, int64_t uptime_us);
 /* Explicit professional-card UI action only; vocabulary never calls this.
  * Move every remaining token of the visible word behind the other queued

@@ -92,6 +92,13 @@ final class PocketEngine {
         guard xkl_engine_reveal(handle, now) else { throw StudyError.engine("无法显示答案。") }
     }
 
+    func startExamScope(day: UInt32, slots: [UInt16], bankCount: Int) throws {
+        let started = slots.withUnsafeBufferPointer {
+            xkl_engine_start_exam_scope(handle,day,now,$0.baseAddress,UInt32($0.count),UInt32(bankCount))
+        }
+        guard started else { throw StudyError.engine("无法开始所选题型，原任务已保留。") }
+    }
+
     func answer(_ answer: Int32) throws {
         guard xkl_engine_answer(handle, answer, now) else { throw StudyError.engine("本次回答未保存。请先核对答案或导出已满的记录。") }
     }

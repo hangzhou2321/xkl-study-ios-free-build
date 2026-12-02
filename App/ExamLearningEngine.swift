@@ -37,6 +37,11 @@ final class ExamLearningEngine {
         self.record = record
         self.engine = try PocketEngine(snapshot: record.snapshot)
         let info = try engine.info
+        if let lane=record.practiceLane {
+            guard [record.presentation,record.answerReview?.presentation].compactMap({ $0 }).allSatisfy({ shown in
+                bank.questions.contains { $0.id==shown.questionID && lane.includes($0.type) }
+            }) else { throw ExamError.invalid("题型与保存的练习断点不符，原记录已保留。") }
+        }
         try record.analysis.validate(streamID: engine.streamID, logCount: info.log_records)
         guard engine.logBase == (record.volumes.last?.lastSequence ?? 0) else {
             throw ExamError.invalid("题库当前日志与分卷边界不一致。")
@@ -77,7 +82,7 @@ final class ExamLearningEngine {
         return try Self(bank: bank, hash: hash, record: record)
     }
 
-    func start(day: UInt32, now: Date = Date()) throws {
+    func start(day: UInt32, now: Date = Date(), lane: ExamPracticeLane? = nil) throws {
         let before = try engine.info
         guard day >= before.day else {
             throw ExamError.invalid("手机日期早于上次题库学习日期，请先核对系统时间；原进度已保留。")
@@ -87,8 +92,13 @@ final class ExamLearningEngine {
         // new lesson; opening the directory never dismisses the result page.
         if record.answerReview != nil && !hadTask { return }
         let old = record.presentation
-        try engine.start(day: day)
+        let selected = hadTask ? record.practiceLane : lane
+        if let selected {
+            let slots: [UInt16] = bank.questions.enumerated().compactMap { selected.includes($0.element.type) ? UInt16($0.offset) : nil }
+            try engine.startExamScope(day:day,slots:slots,bankCount:bank.questions.count)
+        } else { try engine.start(day: day) }
         if !hadTask {
+            record.practiceLane = selected
             record.taskID = UUID(); record.lastUndoableAttemptID = nil
             record.failureCounts = [:]; record.shortPlanQuestionIDs = []
         }
@@ -111,6 +121,7 @@ final class ExamLearningEngine {
         try engine.admitPublicQuestionObligations(items, mappedCards: mappedCards, legacyTokens: legacyTokens,
                                                   day: UInt32(try ConceptCalendar.studyDay(now)))
         record.taskID = UUID(); record.lastUndoableAttemptID = nil
+        record.practiceLane = nil
         record.failureCounts = [:]; record.shortPlanQuestionIDs = []
         try present(now: now)
         try capture()

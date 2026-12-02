@@ -732,7 +732,7 @@ struct RootView: View {
             guard store.error == nil else { return }
         case .publicQuestions:
             guard exams.bank != nil, !exams.storageBlocked else { selectedTab = 3; return }
-            if !exams.sessionIsActive { exams.start() }
+            if !exams.sessionIsActive { exams.start(in:exams.defaultPracticeLane) }
             guard exams.error == nil else { selectedTab = 3; return }
             examPracticing = true
         case .computer, .power:

@@ -130,10 +130,27 @@ struct ExamView: View {
                 }
                 Text("新题默认进入学习；确定已经掌握的题，可点右上角“已熟悉”跳过。")
                     .font(.footnote).foregroundStyle(.secondary)
-                Button(store.sessionIsActive ? "继续任务" : "开始学习", systemImage: "play.fill") {
-                    start()
+                if store.isDualFSRS || store.sessionIsActive || store.carryRemaining > 0 {
+                    Button(store.sessionIsActive ? "继续当前任务" : store.isDualFSRS ? "开始学习" : "继续已有任务",
+                           systemImage:"play.fill") { start() }
+                        .disabled(store.storageBlocked || actionLocked)
                 }
-                .disabled(store.storageBlocked || actionLocked)
+                if !store.isDualFSRS {
+                    ForEach(ExamPracticeLane.allCases,id:\.self) { lane in
+                        let count=bank.questions.filter { lane.includes($0.type) }.count
+                        Button { start(in:lane) } label: {
+                            HStack {
+                                Label(lane.title,systemImage:lane == .multiple ? "checklist" : "checkmark.circle")
+                                Spacer()
+                                Text("\(count) 题").foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                        .disabled(count==0 || (store.sessionIsActive && store.practiceLane != lane) || store.storageBlocked || actionLocked)
+                    }
+                    if store.sessionIsActive {
+                        Text("本轮结束后可切换题型。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 Text("整题记忆，保留跨天复习。每次出现时打乱选项，作答中途保持顺序。")
                     .font(.footnote).foregroundStyle(.secondary)
                 Text("返回题库不会丢失当前题目和已选选项。")
@@ -521,11 +538,11 @@ struct ExamView: View {
         return store.selectedOptionIDs
     }
 
-    private func start() {
+    private func start(in lane: ExamPracticeLane? = nil) {
         if !store.isPocketRelearning { store.preparePocketRelearningIfNeeded() }
         guard store.isPocketRelearning else { return }
         if !store.sessionIsActive {
-            store.start()
+            store.start(in:lane)
         }
         if store.error == nil && (store.currentQuestion != nil || store.sessionIsComplete) {
             showingPractice = true

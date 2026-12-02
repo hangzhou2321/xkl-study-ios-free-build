@@ -19,6 +19,13 @@ enum ExamQuestionType: String, Codable {
     }
 }
 
+enum ExamPracticeLane: String, Codable, CaseIterable {
+    case singleAndJudgment, multiple
+
+    var title: String { self == .multiple ? "多选" : "单选与判断" }
+    func includes(_ type: ExamQuestionType) -> Bool { (type == .multiple) == (self == .multiple) }
+}
+
 struct ExamOption: Codable, Identifiable, Equatable {
     let id: String
     let text: String
@@ -204,6 +211,7 @@ struct ExamDiskRecord: Codable {
     /// Optional for byte-compatible decoding of existing 1.4.0 archives.
     /// The C engine already points at the next question while this is visible.
     var answerReview: ExamAnswerReview?
+    var practiceLane: ExamPracticeLane?
 
     func validateContent(bank: ExamBank, hash: String) throws {
         guard format == "xkl-ios-question-study-v2", bankSHA256 == hash,

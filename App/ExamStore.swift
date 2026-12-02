@@ -45,6 +45,11 @@ final class ExamStore: ObservableObject {
     @Published private(set) var newIntroducedToday = 0
     @Published private(set) var planningDay = 0
 
+    var practiceLane: ExamPracticeLane? { record?.practiceLane }
+    var defaultPracticeLane: ExamPracticeLane {
+        practiceLane ?? (bank?.questions.allSatisfy { $0.type == .multiple } == true ? .multiple : .singleAndJudgment)
+    }
+
     var novelAnswerSource: String? {
         guard !storageBlocked, !isDualFSRS, let record else { return nil }
         // Different versions of the bank have separate append-only histories.
@@ -617,7 +622,7 @@ final class ExamStore: ObservableObject {
         } catch { block(error) }
     }
 
-    func start() {
+    func start(in lane: ExamPracticeLane? = nil) {
         if legacyDualForTesting {
             if !isDualFSRS { prepareDualFSRSIfNeeded() }
             if isDualFSRS { changeDual { try $0.start(now: clock()) } }
@@ -625,17 +630,19 @@ final class ExamStore: ObservableObject {
         }
         if !isPocketRelearning { preparePocketRelearningIfNeeded() }
         guard isPocketRelearning else { return }
+        if let lane, sessionIsActive && lane != practiceLane { return }
         if pocketDisk != nil {
             changePocket { engine, plan, source in
                 guard plan.bridgeReview == nil else { return }
-                if (try engine.info).has_task == 0 && !plan.parkedObligations.isEmpty {
+                let hasTask = try engine.info.has_task != 0
+                if lane == nil && !hasTask && !plan.parkedObligations.isEmpty {
                     let next = Array(plan.parkedObligations.prefix(20))
                     try engine.admitParked(next, mappedCards: plan.mappedCards,
                                            legacyTokens: source.legacyTokens, now: clock())
                     plan.parkedObligations.removeFirst(next.count)
-                } else { try engine.start(day: Self.studyDay(clock()), now: clock()) }
+                } else { try engine.start(day: Self.studyDay(clock()), now: clock(), lane:lane) }
             }
-        } else { change { try $0.start(day: Self.studyDay(clock()), now: clock()) } }
+        } else { change { try $0.start(day: Self.studyDay(clock()), now: clock(), lane:lane) } }
     }
     func startRetry() {
         guard isDualFSRS, canStartRetry else { return }

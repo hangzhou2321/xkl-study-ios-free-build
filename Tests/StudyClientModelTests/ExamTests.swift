@@ -4,6 +4,57 @@ import StudyCore
 @testable import StudyClientModel
 
 final class ExamTests: XCTestCase {
+    @MainActor func testSelectedQuestionTypesKeepTheirReviewsAndResumeWithoutMixing() async throws {
+        let original = bank(6)
+        let questions = original.questions.enumerated().map { index, question in
+            let type: ExamQuestionType = [.single,.multiple,.judgment][index % 3]
+            return ExamQuestion(id:question.id,number:question.number,type:type,section:question.section,prompt:question.prompt,
+                options:type == .judgment ? Array(question.options.prefix(2)) : question.options,
+                answer:type == .multiple ? ["A","B"] : ["A"],pageStart:1,pageEnd:1)
+        }
+        let mixed = ExamBank(id:original.id,title:original.title,sourceName:original.sourceName,
+                             sourceSHA256:original.sourceSHA256,totalPages:original.totalPages,questions:questions)
+        let engine = try ExamLearningEngine.fresh(bank:mixed,hash:fixtureHash)
+        try engine.start(day:21_000,lane:.multiple)
+        var seen = Set<String>()
+        for _ in 0..<20 {
+            guard let question=engine.currentQuestion else { break }
+            XCTAssertEqual(question.type,.multiple)
+            seen.insert(question.id)
+            try answer(engine,selection:["A","B"],grade:0)
+        }
+        XCTAssertNil(engine.currentQuestion)
+        XCTAssertEqual(seen,Set(["fiction-2","fiction-5"]))
+        XCTAssertEqual(engine.dueCount(on:21_001),2)
+
+        try engine.start(day:21_000,lane:.singleAndJudgment)
+        XCTAssertEqual(engine.currentQuestion?.type,.single)
+        try engine.familiar()
+        XCTAssertEqual(engine.currentQuestion?.type,.judgment)
+        try engine.toggle("A")
+        let selected = engine.record.presentation
+        let attempts = engine.record.attempts
+        let saved = try JSONEncoder().encode(engine.record)
+        let resumed = try ExamLearningEngine(bank:mixed,hash:fixtureHash,record:JSONDecoder().decode(ExamDiskRecord.self,from:saved))
+        try resumed.start(day:21_001,lane:.multiple)
+        XCTAssertEqual(resumed.record.practiceLane,.singleAndJudgment)
+        XCTAssertEqual(resumed.record.presentation,selected)
+        XCTAssertEqual(resumed.record.attempts,attempts)
+        XCTAssertEqual(try resumed.info.review_remaining,0)
+        try resumed.undo()
+        XCTAssertEqual(try resumed.info.review_remaining,0)
+        for _ in 0..<4 {
+            guard let question=resumed.currentQuestion else { break }
+            XCTAssertNotEqual(question.type,.multiple)
+            try resumed.familiar()
+        }
+        XCTAssertNil(resumed.currentQuestion)
+        try resumed.start(day:21_001,lane:.multiple)
+        XCTAssertEqual(resumed.currentQuestion?.type,.multiple)
+        XCTAssertEqual(try resumed.info.review_remaining,2)
+        XCTAssertEqual(Array(resumed.record.attempts.prefix(attempts.count)),attempts)
+    }
+
     @MainActor private func secondLessonWithTomorrowReviews() throws -> ExamLearningEngine {
         let engine = try ExamLearningEngine.fresh(bank: bank(60, multiple: true), hash: fixtureHash)
         try engine.start(day: 21_000)

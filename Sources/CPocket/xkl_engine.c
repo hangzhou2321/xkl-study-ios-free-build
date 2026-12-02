@@ -279,6 +279,58 @@ bool xkl_engine_start_refined(xkl_engine_t *e, uint32_t day, int64_t at,
     if (b->new_total) b->lesson = (uint16_t)(lesson + 1);
     return commit_start(e, &next, at);
 }
+bool xkl_engine_start_exam_scope(xkl_engine_t *e, uint32_t day, int64_t at,
+                                 const uint16_t *slots, uint32_t count, uint32_t bank_count) {
+    if (!room(e, 3) || day < 18000 || day > 50000 || at < 0 || e->state.revision == UINT32_MAX ||
+        !slots || !count || count > bank_count || bank_count > XKL_WORD_COUNT ||
+        day < e->state.body.day || day < e->state.body.selection_day) return false;
+    bool allowed[XKL_WORD_COUNT] = {false};
+    for (uint32_t i = 0; i < count; ++i) {
+        if (slots[i] >= bank_count || allowed[slots[i]]) return false;
+        allowed[slots[i]] = true;
+    }
+    pocket_word_state_t next = e->state;
+    pocket_word_body_t *b = &next.body;
+    next.changed_word = POCKET_NO_WORD; next.changed_card = 0;
+    if (b->length) {
+        // A selected batch is fully loaded. An overnight restart keeps its type
+        // and the exact queue; new due cards are picked in the following batch.
+        if (b->new_loaded != b->new_total || b->review_loaded != b->review_total) return false;
+        for (unsigned i = 0; i < POCKET_ACTIVE_MAX; ++i)
+            if (b->active[i].used && !allowed[b->active[i].word]) return false;
+        b->day = b->selection_day = day;
+        if (next.can_undo) next.undo.day = next.undo.selection_day = day;
+        return commit_start(e, &next, at);
+    }
+    memset(b, 0, sizeof(*b));
+    b->day = b->selection_day = day;
+    next.can_undo = 0;
+    for (uint32_t i = 0; i < bank_count; ++i) {
+        const uint32_t value = e->cards[i];
+        const pocket_card_t card = pocket_unpack_card(value);
+        if (card.familiar) ++b->total_familiar;
+        else if (card.learned && !card.level && !(value & POCKET_IMPORTED_KNOWN)) ++b->total_first_known;
+    }
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        const bool review = pass == 0;
+        const unsigned limit = review ? POCKET_ACTIVE_MAX - POCKET_LESSON_SIZE : POCKET_LESSON_SIZE;
+        unsigned loaded = 0;
+        for (uint32_t i = 0; i < count && loaded < limit; ++i) {
+            const uint16_t word = slots[i];
+            const uint32_t value = e->cards[word];
+            const pocket_card_t card = pocket_unpack_card(value);
+            if (card.familiar || (review ? (!card.learned || !card.level || card.due_day > day) : card.learned)) continue;
+            const unsigned slot = b->length;
+            b->active[slot] = (pocket_word_cached_t){value, word, 0, 1};
+            b->queue[b->length++] = (pocket_token_t){(uint8_t)slot, 0};
+            if (!review && !b->lesson) b->lesson = (uint16_t)(word / POCKET_LESSON_SIZE + 1u);
+            ++loaded;
+        }
+        if (review) b->review_total = b->review_loaded = (uint16_t)loaded;
+        else b->new_total = b->new_loaded = (uint16_t)loaded;
+    }
+    return commit_start(e, &next, at);
+}
 bool xkl_engine_reveal(xkl_engine_t *e, int64_t at) {
     if (!clock_ok(e, at) || !room(e, e->recording.revealed ? 0 : 1)) return false;
     if (!pocket_word_recording_reveal(&e->recording, &e->state, at)) return false;
