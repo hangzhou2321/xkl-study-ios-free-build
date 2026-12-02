@@ -17,7 +17,7 @@ final class RefinedMemoryStoreTests: XCTestCase {
             teachingLayoutData:teachingLayoutData,now:now,useSprint:false,writer:writer)
     }
 
-    @MainActor func testBothCoursesGraduateFirstCorrectAndKeepOptionalPracticeOutOfDailySchedule() throws {
+    @MainActor func testBothCoursesCorrectOnceInTheRoundAndKeepTheNextDayTest() throws {
         for (subject,name) in [(ConceptSubject.power,"电力系统"),(.computer,"计算机")] {
             let root=try workspace(), raw=try data(name)
             func open() -> RefinedMemoryStore {
@@ -38,23 +38,23 @@ final class RefinedMemoryStoreTests: XCTestCase {
             XCTAssertNotEqual(miss,pass)
             let familiar=try XCTUnwrap(store.current?.id)
             store.markFamiliar(token:try XCTUnwrap(store.presentation?.id),now:now)
-            XCTAssertNil(store.presentation)
+            XCTAssertEqual(store.presentation?.cardID,miss)
+            XCTAssertTrue(store.isCorrection)
+            XCTAssertFalse(store.isSupplementalRound)
             XCTAssertEqual(store.stats(on:now)?.due,0)
             XCTAssertEqual(store.firstPassRemaining,0)
             XCTAssertEqual(store.firstGradedCount(on:now,calendar:.current),2)
             XCTAssertEqual(store.familiarRefs,[familiar])
-            store.start(now:now)
-            XCTAssertNil(store.presentation)
             XCTAssertEqual(store.supplementCount(on:later.addingTimeInterval(-1)),0)
-            XCTAssertEqual(store.supplementCount(on:later),1)
-            store.startSupplement(now:later)
             let cutoff=try XCTUnwrap(store.sprint?.cards[miss]?.daily)
-            XCTAssertTrue(store.isSupplementalRound)
             let frozen=store.presentation
             store=open(); ready(store)
             XCTAssertEqual(store.presentation,frozen)
-            XCTAssertTrue(store.isSupplementalRound)
+            XCTAssertTrue(store.isCorrection)
             XCTAssertEqual(try rate(false,at:later),miss)
+            XCTAssertNil(store.presentation)
+            XCTAssertEqual(store.sprint?.attempts.last?.correction,true)
+            XCTAssertEqual(store.sprint?.attempts.last?.supplemental,true)
             XCTAssertEqual(store.sprint?.cards[miss]?.daily,cutoff)
             XCTAssertNotEqual(store.sprint?.cards[miss]?.all,cutoff)
             XCTAssertEqual(store.supplementCount(on:later.addingTimeInterval(600)),0)
@@ -66,6 +66,27 @@ final class RefinedMemoryStoreTests: XCTestCase {
             XCTAssertNil(store.sprint?.cards[pass]?.due)
             XCTAssertGreaterThan(try XCTUnwrap(store.sprint?.cards[miss]?.due),cutoff.lastDay+1)
         }
+    }
+
+    @MainActor func testOvernightCorrectionCountsAsTheNextDayTest() throws {
+        let root=try workspace(), raw=try data("电力系统"), tomorrow=now.addingTimeInterval(86_400)
+        let old=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:now)
+        old.start(now:now)
+        let first=try XCTUnwrap(old.presentation)
+        old.reveal(token:first.id,now:now)
+        old.grade(remembered:false,token:first.id,now:now)
+        for _ in 0..<2 { old.markFamiliar(token:try XCTUnwrap(old.presentation?.id),now:now) }
+        XCTAssertTrue(old.isCorrection)
+        let store=RefinedMemoryStore(subject:.power,baseDirectory:root,courseData:raw,now:tomorrow)
+        let saved=try XCTUnwrap(store.presentation)
+        XCTAssertEqual(saved,old.presentation)
+        XCTAssertEqual(saved.cardID,first.cardID)
+        store.reveal(token:saved.id,now:tomorrow)
+        store.grade(remembered:true,token:saved.id,now:tomorrow)
+        XCTAssertNil(store.presentation)
+        XCTAssertEqual(store.sprint?.attempts.last?.correction,true)
+        XCTAssertEqual(store.sprint?.attempts.last?.supplemental,false)
+        XCTAssertEqual(store.stats(on:tomorrow)?.due,0)
     }
 
     @MainActor func testUpgradeKeepsOriginalHistoryAndRealHeadAndRemovesPocketRepetitions() throws {
@@ -100,6 +121,17 @@ final class RefinedMemoryStoreTests: XCTestCase {
         XCTAssertEqual(reopened.sprint,store.sprint)
         reopened.start(now:now)
         XCTAssertNil(reopened.presentation)
+        let later=now.addingTimeInterval(600)
+        XCTAssertEqual(reopened.supplementCount(on:later),1)
+        reopened.startSupplement(now:later)
+        XCTAssertTrue(reopened.isSupplementalRound)
+        XCTAssertFalse(reopened.isCorrection)
+        let optional=try XCTUnwrap(reopened.presentation)
+        XCTAssertEqual(optional.cardID,miss.cardID)
+        reopened.reveal(token:optional.id,now:later)
+        reopened.grade(remembered:true,token:optional.id,now:later)
+        XCTAssertNil(reopened.presentation)
+        XCTAssertEqual(reopened.sprint?.cards[miss.cardID]?.due,UInt32(try ConceptCalendar.studyDay(now))+1)
     }
 
     @MainActor func testSprintWriteFailureDoesNotCountAGradeOrEraseTheLegacyRecord() throws {
@@ -137,13 +169,17 @@ final class RefinedMemoryStoreTests: XCTestCase {
         ready(store)
         store.start(now:now)
         XCTAssertEqual(store.sprint?.queue.count,25)
-        for _ in 0..<25 {
+        for _ in 0..<50 {
             let token=try XCTUnwrap(store.presentation?.id)
             store.reveal(token:token,now:now)
             store.grade(remembered:false,token:token,now:now)
         }
         XCTAssertNil(store.presentation)
-        XCTAssertEqual(Set(store.sprint?.attempts.map(\.cardID) ?? []).count,25)
+        let attempts=try XCTUnwrap(store.sprint?.attempts)
+        XCTAssertEqual(Set(attempts.map(\.cardID)).count,25)
+        XCTAssertEqual(attempts.filter { $0.correction == true }.count,25)
+        XCTAssertEqual(attempts[5].cardID,attempts[0].cardID)
+        XCTAssertEqual(attempts[5].correction,true)
         XCTAssertEqual(store.firstPassRemaining,1)
         store.start(now:now)
         XCTAssertEqual(store.current?.id,"unit#26")

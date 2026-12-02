@@ -438,6 +438,7 @@ final class RefinedMemoryStore: ObservableObject {
     }
     var canPostpone: Bool { sprint.map { $0.queue.count > 1 } ?? engine?.canPostpone ?? false }
     var isSupplementalRound: Bool { sprint?.supplemental ?? false }
+    var isCorrection: Bool { sprint?.isCorrection ?? false }
     private var orderedIDs: [String] { entries.map { namespace+$0.id } }
     func supplementCount(on now: Date) -> Int {
         guard let sprint, sprint.queue.isEmpty else { return 0 }
@@ -635,6 +636,7 @@ struct RefinedSprintState: Codable, Equatable {
         let at: Date
         let day: UInt32
         let remembered, firstPass, supplemental: Bool
+        var correction: Bool? = nil
     }
 
     private(set) var cards: [String: Card] = [:]
@@ -642,9 +644,13 @@ struct RefinedSprintState: Codable, Equatable {
     private(set) var queue: [String] = []
     private(set) var presentation: ProfessionalRecallPresentation?
     private(set) var supplemental = false
+    private var pendingCorrections: [String]?
     private var lastAt: Date?
     private var lastDay: UInt32
     private static let limit = 25
+    private static let correctionSpacing = 4
+
+    var isCorrection: Bool { queue.first.map { pendingCorrections?.contains($0) == true } ?? false }
 
     @MainActor init(legacy: ProfessionalRecallEngine, ids: [String], now: Date) throws {
         let info = try legacy.info
@@ -681,8 +687,12 @@ struct RefinedSprintState: Codable, Equatable {
 
     func validate(ids: Set<String>) throws {
         let tokens = Set(attempts.map(\.token))
+        let corrections = Set(pendingCorrections ?? [])
         guard Set(cards.keys).isSubset(of:ids), Set(queue).isSubset(of:ids), Set(queue).count == queue.count,
               queue.count <= Self.limit, queue.first == presentation?.cardID, !queue.isEmpty || !supplemental,
+              corrections.count == (pendingCorrections?.count ?? 0), corrections.isSubset(of:Set(queue)),
+              !supplemental || corrections.isEmpty,
+              corrections.allSatisfy({ cards[$0]?.lastMiss != nil && cards[$0]?.due != nil }),
               queue.allSatisfy({ cards[$0]?.familiar != true }), tokens.count == attempts.count,
               presentation.map({ !tokens.contains($0.id) }) ?? true,
               attempts.allSatisfy({ cards[$0.cardID] != nil && $0.at.timeIntervalSince1970.isFinite &&
@@ -694,6 +704,7 @@ struct RefinedSprintState: Codable, Equatable {
 
     mutating func restrictQueue(to active: Set<String>) {
         queue.removeAll { !active.contains($0) }
+        pendingCorrections?.removeAll { !active.contains($0) }
         if queue.first != presentation?.cardID { presentNext() }
     }
 
@@ -748,9 +759,14 @@ struct RefinedSprintState: Codable, Equatable {
         let today=try day(on:now), id=shown.cardID
         let firstPass=cards[id] == nil
         var card=cards[id] ?? Card()
+        let correction=isCorrection
+        // A correction resumed the next day is then the scheduled daily test.
+        let sameDayPractice=supplemental || (correction && card.lastMiss?.day == today)
         let rating=remembered ? 3 : 1
         let milliseconds=Int64(now.timeIntervalSince1970*1_000)
-        if supplemental {
+        queue.removeFirst()
+        pendingCorrections?.removeAll { $0 == id }
+        if sameDayPractice {
             card.lastSupplementDay=today
         } else {
             if card.daily?.lastDay != today {
@@ -758,11 +774,15 @@ struct RefinedSprintState: Codable, Equatable {
             }
             card.due = remembered ? (firstPass ? nil : max(today+1,card.daily?.dueDay ?? today+1)) : today+1
             card.lastMiss = remembered ? nil : .init(at:now,day:today)
+            if !remembered && card.lastSupplementDay != today {
+                queue.insert(id,at:min(Self.correctionSpacing,queue.count))
+                pendingCorrections = (pendingCorrections ?? []) + [id]
+            }
         }
         card.all=try FSRS6Shadow.review(card.all,day:today,rating:rating,timestampMs:milliseconds).memory
         cards[id]=card
-        attempts.append(.init(token:token,cardID:id,at:now,day:today,remembered:remembered,firstPass:firstPass,supplemental:supplemental))
-        queue.removeFirst()
+        attempts.append(.init(token:token,cardID:id,at:now,day:today,remembered:remembered,
+                              firstPass:firstPass,supplemental:sameDayPractice,correction:correction ? true : nil))
         presentNext()
         rememberTime(now,day:today)
     }
@@ -772,6 +792,7 @@ struct RefinedSprintState: Codable, Equatable {
         let today=try day(on:now)
         cards[shown.cardID,default:Card()].familiar=true
         queue.removeFirst()
+        pendingCorrections?.removeAll { $0 == shown.cardID }
         presentNext()
         rememberTime(now,day:today)
     }

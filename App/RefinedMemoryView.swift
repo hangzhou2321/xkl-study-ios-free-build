@@ -129,7 +129,7 @@ struct RefinedMemoryView: View {
             VStack(alignment: .leading, spacing: 18) {
                 let stats = store.stats()
                 Text("继续背卡").font(.title2.weight(.semibold))
-                Text("冲刺双 FSRS · 错卡次日复测").font(.subheadline).foregroundStyle(.secondary)
+                Text("冲刺双 FSRS · 错卡当轮再背一次，次日复测").font(.subheadline).foregroundStyle(.secondary)
                 if let stats {
                     Text("已接触 \(stats.introduced) / \(stats.total) 问　·　到期 \(stats.due) 问")
                         .font(.subheadline).foregroundStyle(.secondary)
@@ -162,7 +162,14 @@ struct RefinedMemoryView: View {
     private func question(_ item: RefinedMemoryStore.Entry, _ p: ProfessionalRecallPresentation) -> some View {
         VStack(spacing: 0) {
             ScrollView {
-                RefinedFace(subject: subject, item: item, revealed: p.revealed)
+                VStack(alignment:.leading,spacing:8) {
+                    if store.isCorrection {
+                        Label("纠错复背",systemImage:"arrow.clockwise").font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                            .accessibilityIdentifier("refined-correction")
+                    }
+                    RefinedFace(subject: subject, item: item, revealed: p.revealed)
+                }
                     .frame(maxWidth: 650, alignment: .leading)
                     .padding(.horizontal, 12).padding(.vertical, 12)
                     .frame(maxWidth: .infinity)
@@ -185,7 +192,8 @@ struct RefinedMemoryView: View {
                     }.buttonStyle(.borderedProminent).accessibilityIdentifier("refined-reveal")
                 }
                 HStack {
-                    Text(store.isSupplementalRound ? "补测不改复习日期" : "说出关键判断就算对")
+                    Text(store.isCorrection && !p.revealed ? "先遮住答案，说出关键判断" :
+                         store.isSupplementalRound ? "补测不改复习日期" : "说出关键判断就算对")
                         .font(.caption).foregroundStyle(.secondary)
                     Spacer()
                     Button("稍后") { startFeedback(); store.postpone(token: p.id) }
