@@ -4,12 +4,13 @@ import PDFKit
 import UIKit
 
 enum OriginalPracticeSubject: String {
-    case circuit, mechanics, math
+    case circuit, mechanics, math, power
     var shortTitle: String {
         switch self {
         case .circuit: return "电路"
         case .mechanics: return "力学"
         case .math: return "数学"
+        case .power: return "电力系统"
         }
     }
 }

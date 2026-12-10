@@ -29,6 +29,7 @@ struct ProfessionalCoursesView: View {
     var refinedPower: RefinedMemoryStore? = nil
     @AppStorage("professional.refined.computer") private var usesRefinedComputer = true
     @AppStorage("professional.refined.power") private var usesRefinedPower = true
+    @State private var showingPowerQuestions = false
 
     private var hasProblemCourse: Bool { subject == .circuit || subject == .mechanics }
 
@@ -94,6 +95,21 @@ struct ProfessionalCoursesView: View {
                 }
                 .padding(.horizontal, 20)
             }
+            if subject == .power, !recalling,
+               Bundle.main.url(forResource: "single-practice", withExtension: "html",
+                               subdirectory: "OriginalPractice") != nil {
+                Button {
+                    showingPowerQuestions = true
+                } label: {
+                    Label("电力系统题库", systemImage: "list.bullet.rectangle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(minHeight: 44)
+                        .padding(.horizontal, 20)
+                }
+                .accessibilityIdentifier("professional-power-question-bank")
+                .disabled(contentDisabled)
+            }
             if hasProblemCourse {
                 OriginalPracticeView(subject: subject == .circuit ? .circuit : .mechanics, singleQueue: true, onLearningChanged: { learning in
                     onEffectiveOverlayChanged(learning, false)
@@ -110,6 +126,13 @@ struct ProfessionalCoursesView: View {
                     .id("refined-" + subject.rawValue)
             } else {
                 handbook
+            }
+        }
+        .fullScreenCover(isPresented: $showingPowerQuestions, onDismiss: {
+            onEffectiveOverlayChanged(false, false)
+        }) {
+            OriginalPracticeView(subject: .power, singleQueue: true) { learning in
+                onEffectiveOverlayChanged(learning, false)
             }
         }
     }
