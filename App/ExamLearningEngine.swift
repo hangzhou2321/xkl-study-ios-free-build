@@ -30,12 +30,31 @@ final class ExamLearningEngine {
     func dueCount(on day: UInt32) -> Int { engine.dueCount(on: day, limit: bank.questions.count) }
     var reinforcementRemaining: Int { get throws { Int(engine.currentRepeats) } }
 
-    init(bank: ExamBank, hash: String, record: ExamDiskRecord) throws {
+    convenience init(bank: ExamBank, hash: String, record: ExamDiskRecord) throws {
         try bank.validate()
         try record.validateContent(bank: bank, hash: hash)
+        try self.init(bank: bank, committedRecord: record)
+        try validateEngineConsistency()
+    }
+
+    /// Start an action from the in-memory record previously verified by the store.
+    init(bank: ExamBank, committedRecord: ExamDiskRecord) throws {
         self.bank = bank
-        self.record = record
-        self.engine = try PocketEngine(snapshot: record.snapshot)
+        self.record = committedRecord
+        self.engine = try PocketEngine(snapshot: committedRecord.snapshot)
+    }
+
+    /// Check the new persistent record and its native snapshot before saving it.
+    func verifiedCopy(hash: String) throws -> ExamLearningEngine {
+        try record.validateContent(bank: bank, hash: hash)
+        let copy = try ExamLearningEngine(bank: bank, committedRecord: record)
+        try copy.validateEngineConsistency()
+        return copy
+    }
+
+    func packedCard(at word: UInt32) -> UInt32 { engine.packedCard(at: word) }
+
+    private func validateEngineConsistency() throws {
         let info = try engine.info
         if let lane=record.practiceLane {
             guard [record.presentation,record.answerReview?.presentation].compactMap({ $0 }).allSatisfy({ shown in

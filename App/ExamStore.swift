@@ -80,9 +80,14 @@ final class ExamStore: ObservableObject {
     private var dualDurableSHA256: String?
     private var dualLegacyAnchor: Data?
     private var dualVolumeBytes: [Data] = []
-    private var dualDisplayPresentation: ExamPresentation?
-    private var pocketDisplayPresentation: ExamPresentation?
     private var pocketDisk: PublicPocketStoreDisk?
+    private var pocketSourceState: PublicQuestionDualState?
+    private struct CoverageKey: Equatable {
+        let bankHash: String
+        let lastAttemptID: UUID?
+        let day: UInt32
+    }
+    private var coverageKey: CoverageKey?
     private var pocketDurableSHA256: String?
     private var banksDirectory: URL { directory.appendingPathComponent("banks", isDirectory: true) }
     private var versionsDirectory: URL { directory.appendingPathComponent("versions", isDirectory: true) }
@@ -165,7 +170,8 @@ final class ExamStore: ObservableObject {
                     throw ExamError.invalid("当前题库索引无效；原记录已保留。")
                 }
                 let loaded = try loadVersion(active.bankSHA256)
-                bank = loaded.bank; record = loaded.engine.record; priorAttempts = loaded.priorAttempts
+                bank = loaded.bank; sections = loaded.bank.sections
+                record = loaded.engine.record; priorAttempts = loaded.priorAttempts
                 requestedConservative = loaded.engine.record.analysis.conservativeEnabled
                 if try attachExistingPocket(loaded) == false {
                     if try attachExistingDual(loaded) == false { try refresh(loaded.engine) }
@@ -401,10 +407,9 @@ final class ExamStore: ObservableObject {
             throw ExamError.invalid("原待办顺序不一致，原记录已保留。")
         }
         let engine = try ExamLearningEngine(bank: loaded.bank, hash: hash, record: plan.record)
-        let snapshot = try PocketEngine(snapshot: plan.record.snapshot)
         let parked = Set(plan.parkedObligations.map(\.word)), inert: UInt32 = (1 << 20) | (1 << 22) | 65_535
         for item in originalParked {
-            let packed = snapshot.packedCard(at: item.word)
+            let packed = engine.packedCard(at: item.word)
             guard parked.contains(item.word) ? packed == inert : packed != inert else {
                 throw ExamError.invalid("原待办接续状态不一致，原记录已保留。")
             }
@@ -438,9 +443,10 @@ final class ExamStore: ObservableObject {
         }
         let raw = try boundedData(pocketURL(hash))
         let disk = try JSONDecoder().decode(PublicPocketStoreDisk.self, from: raw)
-        let (engine, _, prior) = try verifyPocket(disk, loaded: loaded)
+        let (engine, source, prior) = try verifyPocket(disk, loaded: loaded)
         try ensurePocketMarker(hash)
         pocketDisk = disk; pocketDurableSHA256 = StudySHA256.hex(raw)
+        pocketSourceState = source.state; coverageKey = nil
         record = engine.record; priorAttempts = prior; isDualFSRS = false; isPocketRelearning = true
         try refreshPocket(engine, bridgeReview: disk.plan.bridgeReview)
         return true
@@ -484,8 +490,9 @@ final class ExamStore: ObservableObject {
             try dualWriter(raw, pocketURL(hash))
             guard try boundedData(pocketURL(hash)) == raw else { throw ExamError.invalid("单词式题库当前记录核验失败。") }
             try ensurePocketMarker(hash)
-            let (engine, _, prior) = try verifyPocket(disk, loaded: loaded)
+            let (engine, source, prior) = try verifyPocket(disk, loaded: loaded)
             pocketDisk = disk; pocketDurableSHA256 = StudySHA256.hex(raw)
+            pocketSourceState = source.state; coverageKey = nil
             record = engine.record; priorAttempts = prior; isDualFSRS = false; isPocketRelearning = true
             needsClockResume = true; try refreshPocket(engine, bridgeReview: plan.bridgeReview); error = nil
         } catch {
@@ -603,11 +610,12 @@ final class ExamStore: ObservableObject {
                 error = nil; return
             }
             try DurableFile.write(try JSONEncoder().encode(ActiveBank(format: 2, bankSHA256: content.bankSHA256)), to: activeURL)
-            bank = loaded.bank; record = loaded.engine.record; priorAttempts = loaded.priorAttempts
-            needsClockResume = true
+            bank = loaded.bank; sections = loaded.bank.sections
+            record = loaded.engine.record; priorAttempts = loaded.priorAttempts
+            needsClockResume = true; coverageKey = nil
             isDualFSRS = false; isPocketRelearning = false; dualDisk = nil; dualDurableSHA256 = nil
-            dualLegacyAnchor = nil; dualVolumeBytes = []; dualDisplayPresentation = nil
-            pocketDisk = nil; pocketDurableSHA256 = nil; pocketDisplayPresentation = nil
+            dualLegacyAnchor = nil; dualVolumeBytes = []
+            pocketDisk = nil; pocketDurableSHA256 = nil; pocketSourceState = nil
             if pocketExists { _ = try attachExistingPocket(loaded) }
             else if dualExists {
                 _ = try attachExistingDual(loaded)
@@ -738,15 +746,15 @@ final class ExamStore: ObservableObject {
         }
     }
     func displayLabel(for optionID: String) -> String {
-        ExamPresentation.label(optionID,
-            in: (isPocketRelearning ? pocketDisplayPresentation : dualDisplayPresentation)?.optionOrder ?? [])
+        ExamPresentation.label(optionID, in: shuffledOptions.map(\.id))
     }
 
     /// Each candidate starts from the last durable independent Pocket stream.
     /// The archived dual state and old Pocket root are checked before and after
     /// the operation and are never replaced with an earlier snapshot.
     private func changePocket(_ operation: (ExamLearningEngine, inout PublicPocketMigrationPlan, PublicQuestionDualState) throws -> Void) {
-        guard !storageBlocked, let disk = pocketDisk, let bank, let expected = pocketDurableSHA256 else { return }
+        guard !storageBlocked, let disk = pocketDisk, let bank,
+              let expected = pocketDurableSHA256, let source = pocketSourceState else { return }
         var attemptedWrite = false
         do {
             let hash = disk.bankSHA256
@@ -756,8 +764,7 @@ final class ExamStore: ObservableObject {
                   StudySHA256.hex(try boundedData(stateURL(hash))) == disk.rootLegacySHA256 else {
                 throw ExamError.invalid("题库记录已在别处变化，未覆盖较新的记录。")
             }
-            let source = try JSONDecoder().decode(PublicDualStoreDisk.self, from: sourceRaw).state
-            let candidate = try ExamLearningEngine(bank: bank, hash: hash, record: disk.plan.record)
+            let candidate = try ExamLearningEngine(bank: bank, committedRecord: disk.plan.record)
             var next = disk, newlyArchived: [ExamAttempt] = []
             let initial = try candidate.info
             if candidate.volumeRecords >= initial.log_capacity - 64 ||
@@ -778,17 +785,16 @@ final class ExamStore: ObservableObject {
             }
             try operation(candidate, &next.plan, source)
             next.plan.record = candidate.record
-            _ = try ExamLearningEngine(bank: bank, hash: hash, record: next.plan.record)
+            let verified = try candidate.verifiedCopy(hash: hash)
             let initialParked = disk.plan.initialObligations.dropFirst(source.queue.count)
             guard next.plan.parkedObligations.count <= initialParked.count,
                   next.plan.parkedObligations == Array(initialParked.suffix(next.plan.parkedObligations.count)),
                   next.plan.bridgeReview == nil || next.plan.bridgeReview == source.answerReview else {
                 throw ExamError.invalid("待续题目或原结果页发生异常，原记录已保留。")
             }
-            let snapshot = try PocketEngine(snapshot: next.plan.record.snapshot)
             let parked = Set(next.plan.parkedObligations.map(\.word)), inert: UInt32 = (1 << 20) | (1 << 22) | 65_535
             for item in initialParked {
-                let packed = snapshot.packedCard(at: item.word)
+                let packed = verified.packedCard(at: item.word)
                 guard parked.contains(item.word) ? packed == inert : packed != inert else {
                     throw ExamError.invalid("待续题目槽位异常，原记录已保留。")
                 }
@@ -814,14 +820,12 @@ final class ExamStore: ObservableObject {
 
     private func refreshPocket(_ engine: ExamLearningEngine, bridgeReview: ExamAnswerReview?) throws {
         try refresh(engine)
-        pocketDisplayPresentation = bridgeReview?.presentation ?? engine.displayPresentation
         carryRemaining = pocketDisk?.plan.parkedObligations.count ?? 0
         guard let review = bridgeReview,
               let question = engine.bank.questions.first(where: { $0.id == review.presentation.questionID }) else { return }
         currentQuestion = question; presentationID = review.presentation.id
         selectedOptionIDs = Set(review.presentation.selectedOptionIDs)
-        let options = Dictionary(uniqueKeysWithValues: question.options.map { ($0.id, $0) })
-        shuffledOptions = review.presentation.optionOrder.compactMap { options[$0] }
+        shuffledOptions = question.displayedOptions(in: review.presentation.optionOrder)
         latestAttempt = review.attempt; pendingGrade = review.attempt.isCorrect ? 0 : 1
         isShowingResult = true; isRevealed = true; supplementVisible = false
         sessionIsActive = true; sessionIsComplete = false; canMarkFamiliar = false; canUndo = false
@@ -919,11 +923,9 @@ final class ExamStore: ObservableObject {
 
     private func refreshDual(_ model: PublicQuestionDualFSRS) throws {
         let now = clock(), stats = try model.stats(now: now), p = model.displayPresentation
-        bank = model.bank; dualDisplayPresentation = p
         currentQuestion = model.displayQuestion; presentationID = p?.id
         selectedOptionIDs = Set(p?.selectedOptionIDs ?? [])
-        let options = Dictionary(uniqueKeysWithValues: (currentQuestion?.options ?? []).map { ($0.id, $0) })
-        shuffledOptions = (p?.optionOrder ?? []).compactMap { options[$0] }
+        shuffledOptions = currentQuestion?.displayedOptions(in: p?.optionOrder ?? []) ?? []
         latestAttempt = model.displayAttempt
         pendingGrade = model.displayAttempt.map { $0.isCorrect ? 0 : 1 }
         isShowingResult = model.isShowingResult; isRevealed = isShowingResult
@@ -931,7 +933,7 @@ final class ExamStore: ObservableObject {
         sessionIsActive = model.presentation != nil || isShowingResult
         sessionCount = stats.sessionCount; sessionPosition = stats.sessionPosition
         sessionIsComplete = !sessionIsActive && stats.sessionCount > 0
-        sections = model.bank.sections; stage = 0; partialPending = false
+        stage = 0; partialPending = false
         newRemaining = stats.newRemaining; reviewRemaining = stats.reviewRemaining
         totalRemaining = stats.totalRemaining; dueTodayCount = stats.dueTodayCount
         reinforcementRemaining = stats.reinforcementRemaining
@@ -950,7 +952,7 @@ final class ExamStore: ObservableObject {
         guard !storageBlocked, !isDualFSRS, let bank, let record else { return }
         var didWrite = false
         do {
-            let candidate = try ExamLearningEngine(bank: bank, hash: record.bankSHA256, record: record)
+            let candidate = try ExamLearningEngine(bank: bank, committedRecord: record)
             var newlyArchived: [ExamAttempt] = []
             let info = try candidate.info
             if candidate.volumeRecords >= info.log_capacity - 64 ||
@@ -973,7 +975,7 @@ final class ExamStore: ObservableObject {
                 try candidate.start(day: today)
             }
             try operation(candidate)
-            _ = try ExamLearningEngine(bank: bank, hash: record.bankSHA256, record: candidate.record)
+            _ = try candidate.verifiedCopy(hash: record.bankSHA256)
             didWrite = true
             try DurableFile.write(encoded(candidate.record), to: stateURL(record.bankSHA256))
             self.record = candidate.record; priorAttempts += newlyArchived; needsClockResume = false
@@ -985,22 +987,19 @@ final class ExamStore: ObservableObject {
 
     private func refresh(_ engine: ExamLearningEngine) throws {
         let info = try engine.info, p = engine.displayPresentation
-        pocketDisplayPresentation = p
         carryRemaining = 0; retryAvailable = 0; retryNextAvailableAt = nil; canStartRetry = false
         if let day = try? Self.studyDay(clock()) {
             dueTodayCount = engine.dueCount(on: day)
         }
-        bank = engine.bank; currentQuestion = engine.displayQuestion; presentationID = p?.id
+        currentQuestion = engine.displayQuestion; presentationID = p?.id
         selectedOptionIDs = Set(p?.selectedOptionIDs ?? [])
-        let options = Dictionary(uniqueKeysWithValues: (currentQuestion?.options ?? []).map { ($0.id, $0) })
-        shuffledOptions = (p?.optionOrder ?? []).compactMap { options[$0] }
+        shuffledOptions = currentQuestion?.displayedOptions(in: p?.optionOrder ?? []) ?? []
         latestAttempt = engine.displayAttempt; pendingGrade = engine.pendingGrade
         isShowingResult = engine.isShowingResult; isRevealed = isShowingResult
         supplementVisible = p?.supplementVisible ?? false
         sessionIsActive = info.has_task != 0 || isShowingResult; sessionCount = Int(info.completed + info.total_remaining)
         sessionIsComplete = !sessionIsActive && sessionCount > 0
         sessionPosition = sessionCount == 0 ? 0 : min(max(1, Int(info.completed) + (isShowingResult ? 0 : 1)), sessionCount)
-        sections = engine.bank.sections
         stage = isShowingResult ? 0 : Int(info.stage)
         newRemaining = Int(info.new_remaining); reviewRemaining = Int(info.review_remaining)
         totalRemaining = Int(info.total_remaining); partialPending = !isShowingResult && info.partial_pending != 0
@@ -1009,29 +1008,33 @@ final class ExamStore: ObservableObject {
         canMarkFamiliar = sessionIsActive && !isRevealed && !storageBlocked
         canUndo = info.can_undo != 0 && !isShowingResult && engine.record.lastUndoableAttemptID != nil && !storageBlocked
         conservativeEnabled = engine.record.analysis.conservativeEnabled; examReductionEnabled = engine.record.examReductionEnabled
-        let all = priorAttempts + engine.record.attempts, undone = Set((priorAttempts + engine.record.attempts).compactMap(\.undoneAttemptID))
-        var latest: [String: ExamAttempt] = [:]
-        for attempt in all where attempt.mode != "undo" && !undone.contains(attempt.id) { latest[attempt.questionID] = attempt }
-        totalAnsweredCount = latest.count
-        wrongCount = latest.values.filter { $0.mode == "answer" && !$0.isCorrect }.count
-        refreshPlanningCounts()
+        refreshCoverageCounts()
     }
 
     /// Coverage is not mastery: a first graded answer or explicit familiar
     /// action covers a question. Undone actions are excluded. No card is edited.
-    private func refreshPlanningCounts() {
+    private func refreshCoverageCounts() {
         guard let bank, let record, let day = try? Self.studyDay(clock()) else { return }
+        // Selecting or advancing without grading does not change the answer log.
+        let key = CoverageKey(bankHash: record.bankSHA256,
+            lastAttemptID: record.attempts.last?.id ?? priorAttempts.last?.id, day: day)
+        guard key != coverageKey else { return }
         let all = priorAttempts + record.attempts
         let undone = Set(all.compactMap(\.undoneAttemptID))
-        var first: [String: ExamAttempt] = [:]
+        var latestWrong: [String: Bool] = [:]
+        var introduced = 0
         for attempt in all where attempt.mode != "undo" && !undone.contains(attempt.id) {
-            if first[attempt.questionID] == nil { first[attempt.questionID] = attempt }
+            if latestWrong[attempt.questionID] == nil, (try? Self.studyDay(attempt.answeredAt)) == day {
+                introduced += 1
+            }
+            latestWrong[attempt.questionID] = attempt.mode == "answer" && !attempt.isCorrect
         }
+        totalAnsweredCount = latestWrong.count
+        wrongCount = latestWrong.values.filter { $0 }.count
         planningDay = Int(day)
-        unseenQuestionCount = max(0, bank.questions.count - first.count)
-        newIntroducedToday = first.values.filter {
-            (try? Self.studyDay($0.answeredAt)) == day
-        }.count
+        unseenQuestionCount = max(0, bank.questions.count - latestWrong.count)
+        newIntroducedToday = introduced
+        coverageKey = key
     }
     private func block(_ failure: Error) {
         storageBlocked = true; canMarkFamiliar = false; canUndo = false

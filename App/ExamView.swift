@@ -591,15 +591,10 @@ struct ExamView: View {
     private func performAction(_ action: () -> Void, succeeded: () -> Bool) {
         guard !actionLocked, !store.storageBlocked else { return }
         actionLocked = true
+        defer { actionLocked = false }
         action()
         if store.error == nil && !store.storageBlocked && succeeded() && hapticsEnabled {
             UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
-        }
-        // Avoid an accidental second tap immediately after revealing a result.
-        // Persisted presentation tokens also reject delayed callbacks.
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
-            actionLocked = false
         }
     }
 

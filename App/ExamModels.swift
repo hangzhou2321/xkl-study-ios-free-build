@@ -42,6 +42,24 @@ struct ExamQuestion: Codable, Identifiable, Equatable {
     let pageStart: Int
     let pageEnd: Int
 
+    var fixedJudgmentOptions: [ExamOption]? {
+        guard type == .judgment else { return nil }
+        guard options.count == 2 else { return options }
+        let first = options[0].text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let second = options[1].text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["错误", "错", "错的", "否", "×", "✗", "false", "f"].contains(first),
+           ["正确", "对", "对的", "是", "√", "✓", "true", "t"].contains(second) {
+            return Array(options.reversed())
+        }
+        return options
+    }
+
+    func displayedOptions(in order: [String]) -> [ExamOption] {
+        if let fixedJudgmentOptions { return fixedJudgmentOptions }
+        let byID = Dictionary(uniqueKeysWithValues: options.map { ($0.id, $0) })
+        return order.compactMap { byID[$0] }
+    }
+
     func accepts(_ selection: Set<String>) -> Bool {
         !selection.isEmpty && selection.isSubset(of: Set(options.map(\.id))) &&
         (type == .multiple || selection.count == 1)
@@ -160,6 +178,7 @@ struct ExamPresentation: Codable, Equatable {
     let presentedAt: Date
 
     static func order(for question: ExamQuestion, avoiding previous: [String]?) -> [String] {
+        if let fixed = question.fixedJudgmentOptions { return fixed.map(\.id) }
         var result = question.options.map(\.id).shuffled()
         if result == previous, result.count > 1 { result.append(result.removeFirst()) }
         return result

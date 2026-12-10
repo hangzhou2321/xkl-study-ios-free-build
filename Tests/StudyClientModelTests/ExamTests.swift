@@ -446,12 +446,15 @@ final class ExamTests: XCTestCase {
     func testJudgmentTapAutomaticallyGrades() async throws {
         try await MainActor.run {
             let q = ExamQuestion(id: "judge", number: 1, type: .judgment, section: "虚构",
-                prompt: "虚构判断", options: [ExamOption(id: "T", text: "正确"), ExamOption(id: "F", text: "错误")],
+                prompt: "虚构判断", options: [ExamOption(id: "F", text: "错误"), ExamOption(id: "T", text: "正确")],
                 answer: ["F"], pageStart: 1, pageEnd: 1)
             let fixture = ExamBank(id: "judge-fixture", title: "虚构判断", sourceName: "fiction.pdf",
                 sourceSHA256: fixtureHash, totalPages: 1, questions: [q])
             let engine = try ExamLearningEngine.fresh(bank: fixture, hash: fixtureHash)
             try engine.start(day: 21_000)
+            XCTAssertEqual(engine.record.presentation?.optionOrder, ["T", "F"])
+            XCTAssertEqual(ExamPresentation.order(for: q, avoiding: ["T", "F"]), ["T", "F"])
+            XCTAssertEqual(q.displayedOptions(in: ["F", "T"]).map(\.id), ["T", "F"])
             try engine.selectAndSubmit("F", presentationID: engine.record.presentation?.id)
             XCTAssertEqual(engine.record.attempts.count, 1)
             XCTAssertEqual(engine.record.attempts[0].grade, 0)
