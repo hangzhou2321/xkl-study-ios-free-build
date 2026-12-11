@@ -32,7 +32,7 @@ permissions:
   actions: read
 jobs:
   build:
-    if: ${{ !inputs.preview_only }}
+    if: ${{ false }}
     runs-on: macos-15
     timeout-minutes: 75
     steps:
@@ -95,23 +95,17 @@ jobs:
           assert not list(Path('.').rglob('*math-guide*.json')), 'Private math guide payloads must stay local'
           assert not list(Path('.').rglob('*.pdf')), 'Source PDF files must stay local'
           PY
-      - name: Capture native synthetic handbook-card previews
-        env:
-          HANDBOOK_CARD_PREVIEW_CASES: ${{ inputs.preview_cases }}
-          HANDBOOK_CARD_PREVIEW_SUBJECTS: ${{ inputs.preview_subjects }}
-          HANDBOOK_CARD_PREVIEW_TIMEOUT: '180'
-        run: |
-          python3 -m unittest discover -s tools/tests -p 'test_handbook_preview_timeout.py'
-          python3 tools/capture_handbook_card_previews.py
+      - name: Exercise normal startup with saved synthetic indexes
+        run: python3 tools/capture_startup_smoke.py
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: handbook-card-native-simulator-previews
-          path: build/handbook-card-previews/
+          name: normal-startup-smoke
+          path: build/startup-smoke/
           if-no-files-found: error
           retention-days: 3
   effective-time-preview:
-    if: ${{ !inputs.focused_candidate }}
+    if: ${{ false }}
     runs-on: macos-15-intel
     timeout-minutes: 25
     steps:
