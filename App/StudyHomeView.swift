@@ -151,6 +151,7 @@ struct StudyHomeView: View {
         .onChange(of: refinedComputer.presentation?.id) { _, _ in if visible { refresh() } }
         .onChange(of: refinedPower.presentation?.id) { _, _ in if visible { refresh() } }
         .onChange(of: day) { _, _ in if visible { refresh() } }
+        .onChange(of: exams.isLoaded) { _, _ in if visible { refresh() } }
         .onChange(of: hourly.schedule?.deadline) { _, _ in if visible { refresh() } }
     }
 
@@ -259,7 +260,10 @@ struct StudyHomeView: View {
     private func actionTitle(_ action: StudyHomeAction) -> String {
         switch action.area {
         case .vocabulary: return action.hasPosition ? "继续当前单词" : "先背 1 个单词"
-        case .publicQuestions, .math: return action.hasPosition ? "继续当前题" : "先做 1 题"
+        case .publicQuestions:
+            if !exams.isLoaded { return "打开公共题库" }
+            return action.hasPosition ? "继续当前题" : "先做 1 题"
+        case .math: return action.hasPosition ? "继续当前题" : "先做 1 题"
         case .circuit, .mechanics: return "进入解题课"
         case .computer, .power: return action.hasPosition ? "继续当前卡片" : "先背 1 张卡"
         }
@@ -309,6 +313,8 @@ struct StudyHomeView: View {
         if exams.bank != nil, !exams.storageBlocked,
            examPosition || exams.totalRemaining > 0 || exams.dueTodayCount > 0 || exams.unseenQuestionCount > 0 {
             options.append(.init(area: .publicQuestions, hasPosition: examPosition, due: exams.dueTodayCount))
+        } else if !exams.isLoaded && exams.hasSavedBank {
+            options.append(.init(area: .publicQuestions, hasPosition: false, due: 0))
         }
 
         if let engine = math.engine, !math.blocked {

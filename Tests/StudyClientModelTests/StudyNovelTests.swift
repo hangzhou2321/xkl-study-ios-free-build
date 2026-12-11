@@ -102,6 +102,13 @@ final class StudyNovelTests: XCTestCase {
         store.bookmark(0, paragraph: 2)
 
         let reopened = StudyNovelStore(baseDirectory: directory)
+        XCTAssertNil(reopened.novel)
+        XCTAssertEqual(reopened.active?.progress.readingPositions[0], 2)
+        let shelfURL = directory.appendingPathComponent("StudyNovels/shelf.json")
+        let checkpoint = try Data(contentsOf: shelfURL)
+        reopened.loadActiveContentIfNeeded()
+        XCTAssertEqual(reopened.novel?.chapters.first?.text, "完整正文。")
+        XCTAssertEqual(try Data(contentsOf: shelfURL), checkpoint)
         reopened.importText(file, records: records)
         XCTAssertNil(reopened.error)
         XCTAssertEqual(reopened.books.count, 1)

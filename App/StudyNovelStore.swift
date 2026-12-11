@@ -42,9 +42,8 @@ import StudyCore
                 guard Self.validID(book.id), book.chapterCount > 0 else { throw StudyNovelError.invalidFile }
                 try book.progress.validate(chapterCount: book.chapterCount)
             }
-            if let id = saved.activeID {
-                guard let entry = saved.books.first(where: { $0.id == id }) else { throw StudyNovelError.invalidFile }
-                novel = try load(entry)
+            if let id = saved.activeID, !saved.books.contains(where: { $0.id == id }) {
+                throw StudyNovelError.invalidFile
             }
             shelf = saved
             persisted = data
@@ -52,6 +51,14 @@ import StudyCore
             blocked = true
             self.error = error.localizedDescription
         }
+    }
+
+    func loadActiveContentIfNeeded() {
+        guard !blocked, let book = active, novel?.id != book.id else { return }
+        do {
+            novel = try load(book)
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 
     func importText(_ url: URL, records: StudyNovelProgress.Records) {
@@ -92,7 +99,11 @@ import StudyCore
         guard !blocked, let index = shelf.books.firstIndex(where: { $0.id == id }) else { return }
         do {
             var next = try updatedShelf(records: records)
-            if shelf.activeID == id { try save(next); return }
+            if shelf.activeID == id {
+                try save(next)
+                loadActiveContentIfNeeded()
+                return
+            }
             let selected = try load(next.books[index])
             next.books[index].progress.startFrom(records)
             next.activeID = id

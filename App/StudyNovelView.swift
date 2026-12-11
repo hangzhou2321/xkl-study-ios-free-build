@@ -49,15 +49,12 @@ import UniformTypeIdentifiers
 @MainActor struct StudyNovelShelfView: View {
     @ObservedObject var store: StudyNovelStore
     let records: () -> StudyNovelProgress.Records
+    let readNext: Bool
+    let prepare: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
-    @State private var path: [Int]
-
-    init(store: StudyNovelStore, records: @escaping () -> StudyNovelProgress.Records, firstChapter: Int?) {
-        self.store = store
-        self.records = records
-        _path = State(initialValue: firstChapter.map { [$0] } ?? [])
-    }
+    @State private var prepared = false
+    @State private var path: [Int] = []
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -90,6 +87,14 @@ import UniformTypeIdentifiers
                             }
                         }
                     }
+                } else if let book = store.active {
+                    Section(book.title) {
+                        if prepared {
+                            Button("重新加载正文") { store.loadActiveContentIfNeeded() }
+                        } else {
+                            ProgressView("正在加载正文…")
+                        }
+                    }
                 } else {
                     Section {
                         Text("选择一本想追的小说").font(.headline)
@@ -115,6 +120,15 @@ import UniformTypeIdentifiers
                 }
             }
             .navigationTitle("背卡追更")
+            .task {
+                guard !prepared else { return }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                prepare()
+                store.loadActiveContentIfNeeded()
+                prepared = true
+                if readNext, store.novel != nil, let next = store.active?.nextUnread { path = [next] }
+            }
             .navigationDestination(for: Int.self) { index in
                 if let book = store.active, let novel = store.novel, novel.id == book.id,
                    novel.chapters.indices.contains(index), index < book.progress.unlocked {

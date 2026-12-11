@@ -5,6 +5,7 @@ import Darwin
 
 @MainActor
 final class ExamStore: ObservableObject {
+    @Published private(set) var isLoaded = false
     @Published private(set) var bank: ExamBank?
     @Published private(set) var currentQuestion: ExamQuestion?
     @Published private(set) var selectedOptionIDs = Set<String>()
@@ -44,6 +45,10 @@ final class ExamStore: ObservableObject {
     @Published private(set) var unseenQuestionCount = 0
     @Published private(set) var newIntroducedToday = 0
     @Published private(set) var planningDay = 0
+
+    var hasSavedBank: Bool {
+        bank != nil || (!isLoaded && FileManager.default.fileExists(atPath: activeURL.path))
+    }
 
     var practiceLane: ExamPracticeLane? { record?.practiceLane }
     var defaultPracticeLane: ExamPracticeLane {
@@ -153,7 +158,7 @@ final class ExamStore: ObservableObject {
         let volumes: [String: Data]
     }
 
-    init(baseDirectory: URL? = nil, legacyDualForTesting: Bool = false,
+    init(baseDirectory: URL? = nil, loadOnInit: Bool = true, legacyDualForTesting: Bool = false,
          dualWriter: @escaping (Data, URL) throws -> Void = DurableFile.write,
          clock: @escaping () -> Date = Date.init) {
         self.dualWriter = dualWriter
@@ -161,6 +166,12 @@ final class ExamStore: ObservableObject {
         self.legacyDualForTesting = legacyDualForTesting
         directory = (baseDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0])
             .appendingPathComponent("QuestionBank", isDirectory: true)
+        if loadOnInit { loadIfNeeded() }
+    }
+
+    func loadIfNeeded() {
+        guard !isLoaded else { return }
+        defer { isLoaded = true }
         do {
             try FileManager.default.createDirectory(at: banksDirectory, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: versionsDirectory, withIntermediateDirectories: true)
@@ -455,6 +466,7 @@ final class ExamStore: ObservableObject {
     /// First activation creates a separate, checked Pocket stream. Neither the
     /// original Pocket root nor the subsequently earned dual events is edited.
     func preparePocketRelearningIfNeeded() {
+        loadIfNeeded()
         guard !storageBlocked, !isPocketRelearning, let hash = record?.bankSHA256 else { return }
         var attemptedWrite = false
         do {
@@ -546,6 +558,7 @@ final class ExamStore: ObservableObject {
     }
 
     func importContent(from url: URL) {
+        loadIfNeeded()
         guard !storageBlocked else { return }
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
@@ -736,14 +749,13 @@ final class ExamStore: ObservableObject {
             catch { self.error = error.localizedDescription }
             return
         }
-        guard isPocketRelearning else { return }
-        if let disk = pocketDisk, let bank {
-            do { try refreshPocket(ExamLearningEngine(bank: bank, hash: disk.bankSHA256, record: disk.plan.record), bridgeReview: disk.plan.bridgeReview) }
-            catch { self.error = error.localizedDescription }
-        } else if let record, let bank {
-            do { try refresh(ExamLearningEngine(bank: bank, hash: record.bankSHA256, record: record)) }
-            catch { self.error = error.localizedDescription }
-        }
+        guard isPocketRelearning, let day = try? Self.studyDay(clock()), planningDay != Int(day),
+              let bank, let record else { return }
+        do {
+            let engine = try ExamLearningEngine(bank: bank, committedRecord: record)
+            if let disk = pocketDisk { try refreshPocket(engine, bridgeReview: disk.plan.bridgeReview) }
+            else { try refresh(engine) }
+        } catch { self.error = error.localizedDescription }
     }
     func displayLabel(for optionID: String) -> String {
         ExamPresentation.label(optionID, in: shuffledOptions.map(\.id))
@@ -1042,6 +1054,7 @@ final class ExamStore: ObservableObject {
     }
 
     func exportRecords() throws -> Data {
+        loadIfNeeded()
         let files = try FileManager.default.contentsOfDirectory(at: banksDirectory, includingPropertiesForKeys: [.isRegularFileKey])
             .filter { !$0.lastPathComponent.hasPrefix(".pending-") }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         var versions: [ExamVersionExport] = [], dualVersions: [PublicDualExport] = [], pocketVersions: [PublicPocketExport] = []

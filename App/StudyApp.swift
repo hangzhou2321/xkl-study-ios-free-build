@@ -3,32 +3,99 @@ import UniformTypeIdentifiers
 import UIKit
 import StudyCore
 
-#if DEBUG
 @main
 struct StudyApp: App {
     @UIApplicationDelegateAdaptor(StudyAppNotificationDelegate.self) private var notificationDelegate
+
     var body: some Scene {
-        WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("--effective-time-preview") {
-                EffectiveStudyTimePreview()
-            } else if ProcessInfo.processInfo.arguments.contains("--handbook-card-preview") {
-                HandbookCardPreview()
-            } else if ProcessInfo.processInfo.arguments.contains("--professional-question-preview") {
-                ProfessionalQuestionPreview()
-            } else if ProcessInfo.processInfo.arguments.contains("--professional-preview") {
-                ProfessionalPriorityPreview()
-            } else if ProcessInfo.processInfo.arguments.contains("--math-experience-preview") {
-                MathExperiencePreview()
-            } else if ProcessInfo.processInfo.arguments.contains("--math-reader-preview") {
-                MathReaderPreview()
-            } else { StudyApplicationRoot() }
+        WindowGroup { initialView }
+    }
+
+    @ViewBuilder private var initialView: some View {
+#if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--effective-time-preview") {
+            EffectiveStudyTimePreview()
+        } else if ProcessInfo.processInfo.arguments.contains("--handbook-card-preview") {
+            HandbookCardPreview()
+        } else if ProcessInfo.processInfo.arguments.contains("--professional-question-preview") {
+            ProfessionalQuestionPreview()
+        } else if ProcessInfo.processInfo.arguments.contains("--professional-preview") {
+            ProfessionalPriorityPreview()
+        } else if ProcessInfo.processInfo.arguments.contains("--math-experience-preview") {
+            MathExperiencePreview()
+        } else if ProcessInfo.processInfo.arguments.contains("--math-reader-preview") {
+            MathReaderPreview()
+        } else { StudyLaunchView() }
+#else
+        StudyLaunchView()
+#endif
+    }
+}
+
+private struct StudyLaunchView: View {
+    @State private var ready = false
+
+    var body: some View {
+        if ready {
+            StudyApplicationRoot()
+        } else {
+            NavigationStack {
+                ProgressView("正在恢复学习进度…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemGroupedBackground))
+                    .navigationTitle("今天").navigationBarTitleDisplayMode(.inline)
+            }
+            .background(AfterFirstFrame { ready = true }.allowsHitTesting(false))
+        }
+    }
+}
+
+private struct AfterFirstFrame: UIViewControllerRepresentable {
+    let ready: () -> Void
+
+    func makeUIViewController(context: Context) -> FrameObserver { FrameObserver(ready: ready) }
+    func updateUIViewController(_ controller: FrameObserver, context: Context) {}
+
+    final class FrameObserver: UIViewController {
+        private let ready: () -> Void
+        private var displayLink: CADisplayLink?
+        private var hasPresentedFrame = false
+
+        init(ready: @escaping () -> Void) {
+            self.ready = ready
+            super.init(nibName: nil, bundle: nil)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard displayLink == nil else { return }
+            let link = CADisplayLink(target: self, selector: #selector(frame))
+            displayLink = link
+            link.add(to: .main, forMode: .common)
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+
+        @objc private func frame() {
+            // The first display tick leaves a frame for the lightweight Today page.
+            guard hasPresentedFrame else { hasPresentedFrame = true; return }
+            displayLink?.invalidate()
+            displayLink = nil
+            ready()
         }
     }
 }
 
 private struct StudyApplicationRoot: View {
     @StateObject private var store = StudyStore()
-    @StateObject private var examStore = ExamStore()
+    @StateObject private var examStore = ExamStore(loadOnInit: false)
     @StateObject private var conceptStore = ConceptStore()
     @StateObject private var powerStore = ConceptStore(subject: .power)
     @StateObject private var flow = StudyFlowStore()
@@ -40,28 +107,6 @@ private struct StudyApplicationRoot: View {
             .preferredColorScheme(nil)
     }
 }
-
-#else
-@main
-struct StudyApp: App {
-    @UIApplicationDelegateAdaptor(StudyAppNotificationDelegate.self) private var notificationDelegate
-    @StateObject private var store = StudyStore()
-    @StateObject private var examStore = ExamStore()
-    @StateObject private var conceptStore = ConceptStore()
-    @StateObject private var powerStore = ConceptStore(subject: .power)
-    @StateObject private var flow = StudyFlowStore()
-    @StateObject private var mathStore = MathStore()
-    @StateObject private var mathExperience = MathExperienceStore()
-
-    var body: some Scene {
-        WindowGroup {
-            RootView(store: store, exams: examStore, concepts: conceptStore, power: powerStore, flow: flow, math: mathStore, mathExperience: mathExperience)
-                .preferredColorScheme(nil)
-        }
-    }
-}
-
-#endif
 
 struct RootView: View {
     @ObservedObject var store: StudyStore
@@ -94,7 +139,7 @@ struct RootView: View {
     @State private var professionalPracticing = false
     @State private var professionalRecalling = false
     @State private var showingStudyNovel = false
-    @State private var studyNovelFirstChapter: Int?
+    @State private var readNextNovelChapter = false
     @AppStorage("handbookFullScreenEnabled") private var handbookFullScreenEnabled = true
     @State private var examOverlay = false
     @State private var professionalOverlay = false
@@ -148,6 +193,12 @@ struct RootView: View {
                      onOverlayChanged: { examOverlay = $0; trackStudyVisibility() },
                      novelStore: studyNovel, onOpenNovel: openNovel)
                 .disabled(flow.state.activeArea == .publicQuestions && flow.state.isPaused && examPracticing)
+                .task(id: selectedTab == 3) {
+                    guard selectedTab == 3 else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    prepareExamForPractice()
+                }
                 .tabItem { Label("题库", systemImage: "list.bullet.clipboard") }
                 .tag(3)
     }
@@ -208,8 +259,11 @@ struct RootView: View {
     private var decoratedTabs: some View {
         tabs
         .sheet(isPresented: $showingStudyNovel) {
-            StudyNovelShelfView(store: studyNovel, records: { novelRecords }, firstChapter: studyNovelFirstChapter)
-                .onAppear { syncNovel() }
+            StudyNovelShelfView(store: studyNovel, records: { novelRecords }, readNext: readNextNovelChapter,
+                                prepare: {
+                                    exams.loadIfNeeded()
+                                    syncNovel()
+                                })
         }
         .onChange(of: showingStudyNovel) { _, _ in trackStudyVisibility() }
         .onChange(of: handbookComputer.engine?.record.attempts.last?.id) { _, _ in syncNovel() }
@@ -242,10 +296,9 @@ struct RootView: View {
         }
         .statusBarHidden(handbookFullScreenActive)
         .onAppear {
-            refreshCalendars(force: true)
+            refreshCalendars()
             trackStudyVisibility()
             syncExamPolicy()
-            syncNovel()
             if let pending = StudyAppNotificationDelegate.takePendingLookup() { lookupOpenID = pending }
             if scenePhase == .active { resumeLookupIfNeeded() }
             hourly.scene(active: scenePhase == .active)
@@ -253,12 +306,13 @@ struct RootView: View {
     }
 
     private func syncNovel() {
-        if studyNovel.active != nil { studyNovel.sync(novelRecords) }
+        // Catch up together in timestamp order when a saved public source is loaded.
+        guard studyNovel.active != nil, exams.isLoaded || !exams.hasSavedBank else { return }
+        studyNovel.sync(novelRecords)
     }
 
     private func openNovel(_ readNow: Bool) {
-        syncNovel()
-        studyNovelFirstChapter = readNow ? studyNovel.active?.nextUnread : nil
+        readNextNovelChapter = readNow
         showingStudyNovel = true
     }
 
@@ -354,9 +408,7 @@ struct RootView: View {
                 effectiveTime.setVisibleArea(nil)
             }
             trackStudyVisibility()
-            if phase == .active {
-                refreshCalendars(force: true)
-            }
+            if phase == .active { refreshCalendars() }
         }
     }
 
@@ -516,6 +568,12 @@ struct RootView: View {
         if let next, lastEffectiveStudyArea != next.rawValue { lastEffectiveStudyArea = next.rawValue }
         effectiveTime.setVisibleArea(next)
     }
+    private func prepareExamForPractice() {
+        exams.preparePocketRelearningIfNeeded()
+        syncExamPolicy()
+        exams.refreshStudyDate()
+    }
+
     private func syncExamPolicy() {
         exams.setPolicy(conservative: store.analysis?.conservativeEnabled ?? true)
     }
@@ -723,7 +781,7 @@ struct RootView: View {
     }
 
     private func launch(_ area: StudyArea, _ mode: StudySegmentMode) {
-        refreshCalendars(force: true)
+        refreshCalendars()
         // Starting/resuming goes through the existing stores; navigation never grades.
         switch area {
         case .vocabulary:
@@ -731,6 +789,7 @@ struct RootView: View {
             store.start(date: Date())
             guard store.error == nil else { return }
         case .publicQuestions:
+            prepareExamForPractice()
             guard exams.bank != nil, !exams.storageBlocked else { selectedTab = 3; return }
             if !exams.sessionIsActive { exams.start(in:exams.defaultPracticeLane) }
             guard exams.error == nil else { selectedTab = 3; return }

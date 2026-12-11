@@ -51,7 +51,6 @@ struct ExamView: View {
                     }
                 }
         }
-        .onAppear { store.preparePocketRelearningIfNeeded(); store.refreshStudyDate() }
         .task(id: store.retryNextAvailableAt) {
             guard let ready = store.retryNextAvailableAt else { return }
             let delay = max(0, ready.timeIntervalSinceNow) + 0.05
@@ -90,7 +89,9 @@ struct ExamView: View {
 
     @ViewBuilder
     private var directory: some View {
-        if let bank = store.bank {
+        if !store.isLoaded {
+            ProgressView("正在读取题库…")
+        } else if let bank = store.bank {
             bankDirectory(bank)
         } else {
             ContentUnavailableView {
