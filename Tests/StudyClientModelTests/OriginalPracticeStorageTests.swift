@@ -43,7 +43,7 @@ final class OriginalPracticeStorageTests: XCTestCase {
                         "course-methods-v1:mec:"+String(repeating:"a",count:64)+"/case/demo#1",
                         "course-methods-v1:cir:"+String(repeating:"1",count:64)+"/pos","offline-workout-nov20-v1",
                         "original-course-v1:circuit","original-course-v1:mechanics","original-course-step-v1:测试-01",
-                        "single-problem-v1:power"]
+                        "single-problem-v1:power","single-problem-v1:computer"]
             for (i,k) in keys.enumerated() { try store.apply(key:k,value:"记录#\(i)：\n\"本地😀\"") }
             let initial = store.values; XCTAssertEqual(initial.count,keys.count)
             let reopened = try OriginalPracticeStorage(directory:dir); XCTAssertEqual(reopened.values,initial)

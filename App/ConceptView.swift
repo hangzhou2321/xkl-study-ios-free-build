@@ -29,7 +29,19 @@ struct ProfessionalCoursesView: View {
     var refinedPower: RefinedMemoryStore? = nil
     @AppStorage("professional.refined.computer") private var usesRefinedComputer = true
     @AppStorage("professional.refined.power") private var usesRefinedPower = true
+    var showingStudyCards: Binding<Bool> = .constant(false)
     @State private var showingPowerQuestions = false
+    private var questionFirst: Bool {
+        OriginalPracticeSubject.offersQuestionFirst && (subject == .computer || subject == .power)
+    }
+    private var problemSubject: OriginalPracticeSubject {
+        switch subject {
+        case .computer: return .computer
+        case .power: return .power
+        case .mechanics: return .mechanics
+        case .circuit: return .circuit
+        }
+    }
 
     private var hasProblemCourse: Bool { subject == .circuit || subject == .mechanics }
 
@@ -69,6 +81,7 @@ struct ProfessionalCoursesView: View {
                 Picker("专业课", selection: Binding(get: { subject }, set: {
                 practicing = false
                 recalling = false
+                showingStudyCards.wrappedValue = false
                 subject = $0
             })) {
                 Text(ConceptSubject.computer.shortTitle).tag(ConceptSubject.computer)
@@ -83,7 +96,17 @@ struct ProfessionalCoursesView: View {
             .modifier(HandbookSubjectPickerGeometry())
             #endif
             }
-            if canChooseEdition && !prefersRefined {
+            if questionFirst && !recalling && !practicing {
+                HStack {
+                    Spacer()
+                    Button(showingStudyCards.wrappedValue ? "回到做题" : "查卡",
+                           systemImage: showingStudyCards.wrappedValue ? "list.bullet.rectangle" : "book") {
+                        onEffectiveOverlayChanged(false, false)
+                        showingStudyCards.wrappedValue.toggle()
+                    }.font(.subheadline).frame(minHeight: 38)
+                }.padding(.horizontal, 20)
+            }
+            if canChooseEdition && !prefersRefined && (!questionFirst || showingStudyCards.wrappedValue) {
                 HStack(spacing: 12) {
                     Button { selectEdition(true) } label: {
                         Label("回到学习主线", systemImage: "arrow.uturn.backward")
@@ -95,7 +118,7 @@ struct ProfessionalCoursesView: View {
                 }
                 .padding(.horizontal, 20)
             }
-            if subject == .power, !recalling,
+            if !questionFirst, subject == .power, !recalling,
                Bundle.main.url(forResource: "single-practice", withExtension: "html",
                                subdirectory: "OriginalPractice") != nil {
                 Button {
@@ -110,8 +133,10 @@ struct ProfessionalCoursesView: View {
                 .accessibilityIdentifier("professional-power-question-bank")
                 .disabled(contentDisabled)
             }
-            if hasProblemCourse {
-                OriginalPracticeView(subject: subject == .circuit ? .circuit : .mechanics, singleQueue: true, onLearningChanged: { learning in
+            if hasProblemCourse || (questionFirst && !showingStudyCards.wrappedValue && !recalling) {
+                OriginalPracticeView(subject: problemSubject, singleQueue: true,
+                                     priorComputer: subject == .computer ? objectiveComputer?.engine : nil,
+                                     onLearningChanged: { learning in
                     onEffectiveOverlayChanged(learning, false)
                 })
                 .disabled(contentDisabled)

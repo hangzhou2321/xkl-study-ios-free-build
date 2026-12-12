@@ -138,6 +138,7 @@ struct RootView: View {
     @State private var examPracticing = false
     @State private var professionalPracticing = false
     @State private var professionalRecalling = false
+    @State private var showingStudyCards = false
     @State private var showingStudyNovel = false
     @State private var readNextNovelChapter = false
     @AppStorage("handbookFullScreenEnabled") private var handbookFullScreenEnabled = true
@@ -220,7 +221,8 @@ struct RootView: View {
                                     segmentBar: AnyView(segmentBar),
                                     fullScreenEnabled: handbookFullScreenBinding,
                                     novelStore: studyNovel, onOpenNovel: openNovel, onLookup: startCardLookup,
-                                    refinedComputer: refinedComputer, refinedPower: refinedPower)
+                                    refinedComputer: refinedComputer, refinedPower: refinedPower,
+                                    showingStudyCards: $showingStudyCards)
                 .toolbar(handbookFullScreenActive ? .hidden : .visible, for: .tabBar)
                 .tabItem { Label("专业课", systemImage: "books.vertical") }
                 .tag(4)
@@ -352,7 +354,8 @@ struct RootView: View {
     }
 
     private var originalProblemVisible: Bool {
-        (subject == .circuit || subject == .mechanics) && !professionalRecalling &&
+        (subject == .circuit || subject == .mechanics ||
+            (OriginalPracticeSubject.offersQuestionFirst && !showingStudyCards)) && !professionalRecalling &&
             professionalEffectiveContentOverlay && !professionalEffectiveBlockedOverlay
     }
 
@@ -537,12 +540,12 @@ struct RootView: View {
         screen.professionalLearningOverlay = professionalEffectiveContentOverlay
         screen.professionalBlocked = professionalEffectiveBlockedOverlay
         screen.professionalPaused = flow.state.activeArea == selectedProfessionalArea && flow.state.isPaused
-        if selectedRefined(subject) != nil {
+        if originalProblemVisible {
+            screen.professionalLearningOverlay = !screen.professionalPaused
+        } else if selectedRefined(subject) != nil {
             // A retained legacy presentation or an open directory is not the new study face.
             screen.professionalLearningOverlay = false
             screen.professionalVisible = refinedVisible
-        } else if originalProblemVisible {
-            screen.professionalLearningOverlay = !screen.professionalPaused
         } else if professionalRecalling {
             screen.professionalVisible = handbookStore(for: subject).engine?.presentation != nil
         } else if professionalPracticing, subject == .computer || subject == .power {
@@ -631,7 +634,11 @@ struct RootView: View {
         let area = freeSubject ? requested : (saved?.area.flatMap(EffectiveStudyArea.init(rawValue:)) ?? requested)
         // Older saved slots may point to an original-question course. Route there
         // without opening a card-count goal or drawing warmup cards from its old deck.
-        if area == .circuit || area == .mechanics { routeHourlyStudy(area); return }
+        if area == .circuit || area == .mechanics ||
+            (OriginalPracticeSubject.offersQuestionFirst && (area == .computer || area == .power)) {
+            routeHourlyStudy(area)
+            return
+        }
         let engine: HandbookWordEngine?
         switch area {
         case .computer: engine = useRefinedComputer ? nil : handbookComputer.engine
@@ -731,6 +738,7 @@ struct RootView: View {
         }
         hourly.setLookup(nil, now: now)
         subject = course
+        showingStudyCards = true
         professionalPracticing = false
         professionalRecalling = true
         selectedTab = 4
@@ -798,6 +806,11 @@ struct RootView: View {
             let course: ConceptSubject = area == .computer ? .computer : .power
             subject = course
             professionalPracticing = false
+            if OriginalPracticeSubject.offersQuestionFirst {
+                showingStudyCards = false
+                professionalRecalling = false
+                break
+            }
             if let refined = selectedRefined(course) {
                 guard !refined.blocked, refined.engine != nil else { professionalRecalling = false; selectedTab = 4; return }
                 refined.start()
@@ -811,6 +824,7 @@ struct RootView: View {
             professionalRecalling = true
         case .circuit, .mechanics:
             let course: ConceptSubject = area == .circuit ? .circuit : .mechanics
+            showingStudyCards = false
             subject = course
             professionalPracticing = false
             professionalRecalling = false

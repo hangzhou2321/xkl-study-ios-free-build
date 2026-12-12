@@ -34,6 +34,11 @@ struct StudyHomeView: View {
     @State private var paceExpanded = false
     @AppStorage("todayFocus.dailyNewTarget") private var dailyNewTarget = 10
 
+    private func usesQuestions(_ area: EffectiveStudyArea) -> Bool {
+        area == .circuit || area == .mechanics ||
+            (OriginalPracticeSubject.offersQuestionFirst && (area == .computer || area == .power))
+    }
+
     private var choices: [EffectiveStudyArea] {
         EffectiveStudyArea.allCases.filter { (cardsRemaining[$0.rawValue] ?? 0) > 0 }
     }
@@ -49,12 +54,16 @@ struct StudyHomeView: View {
     private var nextAction: StudyHomeAction? {
         if let chosen = actions.first(where: { $0.area == chosenArea }) { return chosen }
         let last = lastArea ?? flow.state.lastArea.flatMap { EffectiveStudyArea(rawValue: $0.rawValue) }
+        if OriginalPracticeSubject.offersQuestionFirst {
+            if let last, let resume = actions.first(where: { $0.area == last }) { return resume }
+            if let first = actions.first(where: { $0.area == .computer }) { return first }
+        }
         return StudyHomeAction.next(in: actions, lastArea: last)
     }
 
     private var paceArea: EffectiveStudyArea? {
         guard !flow.state.needsBreak, let area = nextAction?.area,
-              area != .circuit, area != .mechanics else { return nil }
+              !usesQuestions(area) else { return nil }
         return area
     }
 
@@ -87,7 +96,7 @@ struct StudyHomeView: View {
                                      }).padding(.top, 6)
                     }
                     .accessibilityIdentifier("today-hour-details")
-                    if !flow.state.needsBreak {
+                    if !flow.state.needsBreak && !OriginalPracticeSubject.offersQuestionFirst {
                         HStack {
                             Button("电路解题课") { launch(.circuit, .standard) }
                             Spacer()
@@ -258,6 +267,7 @@ struct StudyHomeView: View {
     }
 
     private func actionTitle(_ action: StudyHomeAction) -> String {
+        if usesQuestions(action.area) || action.area == .math { return "继续做题" }
         switch action.area {
         case .vocabulary: return action.hasPosition ? "继续当前单词" : "先背 1 个单词"
         case .publicQuestions:
@@ -270,7 +280,7 @@ struct StudyHomeView: View {
     }
 
     private func detail(for action: StudyHomeAction) -> String? {
-        if action.area == .circuit || action.area == .mechanics { return "讲义例题、原题与纸上练习" }
+        if usesQuestions(action.area) { return "基础与强化原题 · 自动接续上次进度" }
         if let refined = selectedRefined(action.area) {
             return refined.engine?.currentItem?.card.prompt ?? (action.due > 0 ? "新版逐问背卡 · 先复习到期内容" : "新版逐问背卡")
         }
@@ -283,6 +293,7 @@ struct StudyHomeView: View {
     }
 
     private func selectedRefined(_ area: EffectiveStudyArea) -> RefinedMemoryStore? {
+        guard !usesQuestions(area) else { return nil }
         if area == .computer && useRefinedComputer { return refinedComputer }
         if area == .power && useRefinedPower { return refinedPower }
         return nil
@@ -341,7 +352,7 @@ struct StudyHomeView: View {
         }
 
         for area in EffectiveStudyArea.allCases {
-            if area == .circuit || area == .mechanics {
+            if usesQuestions(area) {
                 // The native shelf opens the bundled question course. Its WebKit history
                 // is measured there; archived handbook card counts are a different unit.
                 options.append(.init(area: area, hasPosition: false, due: 0))

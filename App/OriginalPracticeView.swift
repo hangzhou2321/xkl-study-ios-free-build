@@ -4,13 +4,17 @@ import PDFKit
 import UIKit
 
 enum OriginalPracticeSubject: String {
-    case circuit, mechanics, math, power
+    case circuit, mechanics, math, power, computer
+
+    static let offersQuestionFirst = Bundle.main.url(forResource: "question-coach", withExtension: "js",
+                                                       subdirectory: "OriginalPractice") != nil
     var shortTitle: String {
         switch self {
         case .circuit: return "电路"
         case .mechanics: return "力学"
         case .math: return "数学"
         case .power: return "电力系统"
+        case .computer: return "计算机"
         }
     }
 }
@@ -19,11 +23,12 @@ enum OriginalPracticeSubject: String {
 struct OriginalPracticeView: View {
     let subject: OriginalPracticeSubject
     var singleQueue = false
+    var priorComputer: ProfessionalQuestionEngine? = nil
     var onLearningChanged: (Bool) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        PracticeHost(subject: subject, singleQueue: singleQueue, leave: { dismiss() }, learning: onLearningChanged)
+        PracticeHost(subject: subject, singleQueue: singleQueue, priorComputer: priorComputer, leave: { dismiss() }, learning: onLearningChanged)
             .id(subject.rawValue)
             .interactiveDismissDisabled(true)
             .navigationBarBackButtonHidden(true)
@@ -35,11 +40,13 @@ struct OriginalPracticeView: View {
 private struct PracticeHost: UIViewControllerRepresentable {
     let subject: OriginalPracticeSubject
     let singleQueue: Bool
+    let priorComputer: ProfessionalQuestionEngine?
     let leave: () -> Void
     let learning: (Bool) -> Void
 
     func makeUIViewController(context: Context) -> PracticeController {
-        PracticeController(subject: subject, singleQueue: singleQueue, leave: leave, learning: learning)
+        PracticeController(subject: subject, singleQueue: singleQueue, priorComputer: priorComputer,
+                           leave: leave, learning: learning)
     }
 
     func updateUIViewController(_ controller: PracticeController, context: Context) {}
@@ -180,7 +187,11 @@ private final class PracticeController: UIViewController, WKNavigationDelegate, 
     private var documentReady = false
     private var cardOpen = false
 
-    init(subject: OriginalPracticeSubject, singleQueue: Bool, leave: @escaping () -> Void, learning: @escaping (Bool) -> Void) {
+    private let priorComputer: ProfessionalQuestionEngine?
+
+    init(subject: OriginalPracticeSubject, singleQueue: Bool, priorComputer: ProfessionalQuestionEngine?,
+         leave: @escaping () -> Void, learning: @escaping (Bool) -> Void) {
+        self.priorComputer = priorComputer
         self.subject = subject; self.singleQueue = singleQueue; self.leave = leave; self.learning = learning
         super.init(nibName: nil, bundle: nil)
     }
@@ -319,9 +330,41 @@ private final class PracticeController: UIViewController, WKNavigationDelegate, 
             let controller = w.configuration.userContentController
             controller.removeAllUserScripts()
             controller.addUserScript(WKUserScript(source: try s.bootstrapScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            if subject == .computer, let priorComputer, s.values["single-problem-v1:computer"] == nil {
+                let script = try computerCheckpoint(priorComputer)
+                controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            }
             w.isHidden = false; w.isUserInteractionEnabled = false; permittedLoad = dest.url
             activeNavigation = w.load(URLRequest(url: dest.url, cachePolicy: .reloadIgnoringLocalCacheData))
         } catch { fail("无法恢复本次练习的答题和草稿记录，已停止加载。\n\(error.localizedDescription)", terminal: true) }
+    }
+
+    /// Only the matching, locally bundled questions may reuse native progress.
+    /// The reader verifies prompt, option IDs/text and answer before using each entry.
+    private func computerCheckpoint(_ engine: ProfessionalQuestionEngine) throws -> String {
+        let record = engine.record
+        var items: [String: Any] = [:]
+        let last = Dictionary(record.attempts.map { ($0.questionID, $0) }, uniquingKeysWith: { _, latest in latest })
+        for (id, attempt) in last {
+            guard let original = record.definitions[attempt.definitionID] else { continue }
+            items[id] = [
+                "prompt": original.prompt, "options": original.options.map { [$0.id, $0.text] },
+                "answer": original.answer.sorted(), "at": Int64(attempt.at.timeIntervalSince1970 * 1000),
+                "dueDay": attempt.dueDay, "passed": attempt.independent && attempt.isCorrect
+            ] as [String: Any]
+        }
+        var seed: [String: Any] = ["items": items]
+        if let draft = engine.presentation, let question = engine.currentQuestion {
+            seed["draft"] = [
+                "id": draft.questionID, "prompt": question.prompt,
+                "options": question.options.map { [$0.id, $0.text] }, "answer": question.answer.sorted(),
+                "answers": draft.selectedOptions, "order": draft.optionOrder,
+                "helped": draft.helped, "submitted": draft.resultAttemptID != nil
+            ] as [String: Any]
+        }
+        let data = try JSONSerialization.data(withJSONObject: seed)
+        return "window.__computerCheckpoint = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob('" +
+            data.base64EncodedString() + "'), c => c.charCodeAt(0))));"
     }
 
     func receive(_ message: WKScriptMessage) {
